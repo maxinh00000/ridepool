@@ -5,7 +5,7 @@
 # for arm64: the output is plain JavaScript, so there is no slow emulated `npm ci` / `next build`.
 # Only the small runtime stage is per-architecture.
 
-FROM --platform=$BUILDPLATFORM node:24-alpine AS build
+FROM --platform=$BUILDPLATFORM node:26-alpine AS build
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY package.json package-lock.json ./
@@ -19,7 +19,7 @@ RUN npm run build \
  && rm -rf .next/standalone/node_modules/@img .next/standalone/node_modules/sharp \
  && if find .next/standalone -name '*.node' | grep -q .; then echo "native module in standalone output" >&2; exit 1; fi
 
-FROM node:24-alpine AS runtime
+FROM node:26-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
