@@ -248,10 +248,29 @@ Every state change writes an `outbox_events` row **in the same transaction** as 
 
 ## 14. Fare split
 
-- Equal split when everyone has the same drop point.
-- Otherwise proportional to each member's direct-route distance (from OSRM).
-- Amounts stored in paise (integers, never floating point).
-- Settlement through `upi://pay?...` deep links; members mark "paid". We never hold money.
+RidePool never holds or moves money. It records who owes whom and hands out UPI deep links.
+
+**Flow.** Once a group is LOCKED, one member books the cab (Uber, Ola, auto), pays, and enters the total. The group becomes BOOKED (`booked_by`, `total_fare_paise`, `booked_at` on `ride_groups`) and one `fare_splits` row is written per rider. The payer's own row is marked paid straight away. Every other rider sees "You owe ₹X to Asha" with:
+
+- a **Pay with UPI** button: `upi://pay?pa=<payer VPA>&pn=<name>&am=<rupees>&cu=INR&tn=RidePool: <destination>`. On a phone it opens GPay, PhonePe, Paytm or BHIM with everything filled in, and the rider approves with their own UPI PIN.
+- the payer's UPI ID with a copy button, for desktop and for apps that ignore links.
+- **I've paid**. The payer can also mark a share **Received**, or **Undo** one that never arrived.
+
+The response carries a `settled` flag when everyone has paid. The group itself stays BOOKED; COMPLETED is reserved for after the ride.
+
+**Split rule.** Shares are weighted by seats: someone travelling with a friend pays for two. Amounts are integer paise and never floats. Each share is first rounded down (`total × seats / totalSeats`), then the few leftover paise go one each to the largest fractional remainders, ties going to whoever joined first. The shares always add up to the total exactly; a property test checks this over 2,000 random fares. Example: ₹1,000.01 over 1 + 2 + 1 seats gives 250.00 / 500.01 / 250.00.
+
+**Rules and races.**
+
+- Only members can see or touch the fare. Outsiders, including people from the same campus, get a 404 rather than a 403, so group IDs leak nothing.
+- Every write locks the group row first (`SELECT … FOR UPDATE`). If two members record the fare at the same moment, one wins and the other gets 409 "already recorded"; the web app then simply shows the winner's booking.
+- The payer must have a UPI ID on their profile. The fare must be between ₹1 and ₹20,000, to catch typos.
+- A rider can mark only their own share; the payer can mark anyone's.
+- The payer can correct a mistyped fare only until someone else has paid, so nobody ends up having paid the wrong amount.
+- The UPI ID is validated (`handle@provider`, also enforced by a DB CHECK constraint). It goes into the link as-is, so a crafted ID such as `x@ok&am=1` cannot inject link parameters. Name and note are percent-encoded and cut to 50 characters.
+- The payer's UPI ID and phone number are shown only to co-riders of a booked group.
+
+**Later:** splitting by each rider's distance when drop points differ (OSRM direct-route ratio) and a reminder notification for unpaid shares.
 
 ## 15. Observability and operations
 

@@ -1,6 +1,13 @@
 // Mirrors the backend DTOs (backend/src/main/java/com/ridepool/**/..Dtos.java).
 
-export type User = { id: string; tenantId: string; email: string; displayName: string };
+export type User = {
+  id: string;
+  tenantId: string;
+  email: string;
+  displayName: string;
+  phone: string | null;
+  upiId: string | null;
+};
 
 export type SignInResponse = { accessToken: string; expiresIn: number; refreshToken: string; user: User };
 
@@ -68,6 +75,28 @@ export type ChatMessage = {
   displayName: string;
   body: string;
   createdAt: string;
+};
+
+export type FareShare = {
+  userId: string;
+  displayName: string;
+  seats: number;
+  amountPaise: number;
+  payer: boolean;
+  paid: boolean;
+  paidAt: string | null;
+};
+
+export type Fare = {
+  groupId: string;
+  totalPaise: number;
+  bookedAt: string;
+  payer: { userId: string; displayName: string; upiId: string | null; phone: string | null };
+  shares: FareShare[];
+  myAmountPaise: number;
+  myPayLink: string | null;
+  settled: boolean;
+  canCorrect: boolean;
 };
 
 export type Tenant = { id: string; slug: string; name: string; domains: string[] };

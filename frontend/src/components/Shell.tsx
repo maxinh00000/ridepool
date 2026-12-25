@@ -2,18 +2,33 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect } from "react";
+import { api } from "@/lib/api";
 import { useRequireAuth } from "@/lib/auth";
+import type { User } from "@/lib/types";
 
 const TABS = [
   { href: "/trips", label: "My trips" },
   { href: "/trips/new", label: "Post a trip" },
   { href: "/groups", label: "My groups" },
+  { href: "/profile", label: "Profile" },
 ];
+
+let profileRefreshed = false;
 
 /** Signed-in page frame: top bar, bottom tab bar on phones, and the auth gate. */
 export function Shell({ title, children }: { title: string; children: React.ReactNode }) {
-  const { user, ready, signOut } = useRequireAuth();
+  const { user, ready, signOut, updateUser } = useRequireAuth();
   const path = usePathname();
+
+  // The stored profile may be stale (changed on another device, or saved by an older version):
+  // refresh it from the server once per app load.
+  const signedIn = ready && user !== null;
+  useEffect(() => {
+    if (!signedIn || profileRefreshed) return;
+    profileRefreshed = true;
+    api<User>("/me").then(updateUser).catch(() => {});
+  }, [signedIn, updateUser]);
 
   if (!ready || !user) {
     return <div className="flex flex-1 items-center justify-center text-slate-500">Loading…</div>;
@@ -49,7 +64,7 @@ export function Shell({ title, children }: { title: string; children: React.Reac
         {children}
       </main>
 
-      <nav className="fixed inset-x-0 bottom-0 z-10 grid grid-cols-3 border-t border-slate-200 bg-white sm:hidden">
+      <nav className="fixed inset-x-0 bottom-0 z-10 grid grid-cols-4 border-t border-slate-200 bg-white sm:hidden">
         {TABS.map((t) => (
           <Link
             key={t.href}

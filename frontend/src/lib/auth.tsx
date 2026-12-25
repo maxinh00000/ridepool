@@ -9,6 +9,7 @@ type Auth = {
   user: User | null;
   ready: boolean;
   signIn: (r: SignInResponse) => void;
+  updateUser: (u: User) => void;
   signOut: () => Promise<void>;
 };
 
@@ -45,6 +46,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     window.dispatchEvent(new Event("rp:auth"));
   }, []);
 
+  const updateUser = useCallback((u: User) => {
+    session.saveUser(u);
+    window.dispatchEvent(new Event("rp:auth"));
+  }, []);
+
   const signOut = useCallback(async () => {
     const refreshToken = session.refresh();
     if (refreshToken) {
@@ -54,7 +60,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     window.dispatchEvent(new Event("rp:auth"));
   }, []);
 
-  return <AuthContext.Provider value={{ user, ready, signIn, signOut }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ user, ready, signIn, updateUser, signOut }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth(): Auth {

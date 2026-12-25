@@ -38,6 +38,18 @@ final class ApiClient {
         return call(HttpMethod.POST, path, null, body, adminToken);
     }
 
+    Resp put(String path, String token, Object body) {
+        return call(HttpMethod.PUT, path, token, body, null);
+    }
+
+    Resp patch(String path, String token, Object body) {
+        return call(HttpMethod.PATCH, path, token, body, null);
+    }
+
+    Resp delete(String path, String token) {
+        return call(HttpMethod.DELETE, path, token, null, null);
+    }
+
     Resp postIdempotent(String path, String token, Object body, String idempotencyKey) {
         return call(HttpMethod.POST, path, token, body, null, Map.of("Idempotency-Key", idempotencyKey));
     }

@@ -61,6 +61,16 @@ public class RideGroup {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    /** The member who booked the cab and paid; everyone else pays them back. */
+    @Column(name = "booked_by")
+    private UUID bookedBy;
+
+    @Column(name = "total_fare_paise")
+    private Long totalFarePaise;
+
+    @Column(name = "booked_at")
+    private Instant bookedAt;
+
     protected RideGroup() {}
 
     public RideGroup(UUID tenantId, int capacity, String destLabel) {
@@ -105,6 +115,23 @@ public class RideGroup {
         this.destLng = dest.lng();
     }
 
+    /** LOCKED -> BOOKED: a member booked the cab for this fare. */
+    public void book(UUID payer, long farePaise, Instant now) {
+        transitionTo(GroupStatus.BOOKED);
+        this.bookedBy = payer;
+        this.totalFarePaise = farePaise;
+        this.bookedAt = now;
+    }
+
+    /** The payer fixes a mistyped fare (only allowed while nobody has paid them yet). */
+    public void correctFare(long farePaise) {
+        if (status != GroupStatus.BOOKED) throw new IllegalStateException("Group " + id + " is not booked");
+        this.totalFarePaise = farePaise;
+    }
+
+    public UUID getBookedBy() { return bookedBy; }
+    public Long getTotalFarePaise() { return totalFarePaise; }
+    public Instant getBookedAt() { return bookedAt; }
     public UUID getId() { return id; }
     public UUID getTenantId() { return tenantId; }
     public GroupStatus getStatus() { return status; }

@@ -10,6 +10,7 @@ import type { GroupDetail } from "@/lib/types";
 import { usePolling } from "@/lib/usePolling";
 import { useRetryKey } from "@/lib/useRetryKey";
 import { Chat } from "./Chat";
+import { FarePanel } from "./FarePanel";
 
 const ACTIVE = new Set(["OPEN", "FORMING"]);
 
@@ -90,6 +91,11 @@ export function GroupView() {
                 You&apos;re all set. Phone numbers are now shared below so you can coordinate the cab.
               </p>
             )}
+            {g.status === "BOOKED" && (
+              <p className="rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+                The cab is booked. Settle your share below.
+              </p>
+            )}
 
             <ErrorNote message={actionError} />
             <div className="flex flex-wrap gap-2">
@@ -105,6 +111,8 @@ export function GroupView() {
               )}
             </div>
           </section>
+
+          <FarePanel groupId={id} status={g.status} onBooked={reload} />
 
           <section className="card flex flex-col gap-2">
             <h2 className="font-semibold">Riders</h2>

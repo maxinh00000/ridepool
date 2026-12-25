@@ -26,6 +26,21 @@ export function formatUntil(iso: string, now: number = Date.now()): string {
   return `in ${Math.round(h / 24)} days`;
 }
 
+const inrWhole = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
+const inrPaise = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 2 });
+
+/** 64050 -> "₹640.50", 64000 -> "₹640", 150000 -> "₹1,500". Money is integer paise everywhere; only formatting divides. */
+export function formatRupees(paise: number): string {
+  return paise % 100 === 0 ? inrWhole.format(paise / 100) : inrPaise.format(paise / 100);
+}
+
+/** "640", "640.5", "640.50" -> 64050 paise; null if not a valid amount. Parsed as text, never as a float. */
+export function parseRupees(input: string): number | null {
+  const m = input.trim().replace(/,/g, "").match(/^(\d{1,6})(?:\.(\d{1,2}))?$/);
+  if (!m) return null;
+  return Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0"));
+}
+
 /** Value for <input type="datetime-local"> in the user's time zone. */
 export function toLocalInput(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");

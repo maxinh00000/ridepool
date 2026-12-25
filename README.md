@@ -72,7 +72,7 @@ curl.exe -X POST http://localhost:8080/api/v1/auth/otp/verify -H "Content-Type: 
 | POST | `/api/v1/auth/otp/verify` | Code → access token (15 min) + refresh token (30 days) |
 | POST | `/api/v1/auth/refresh` | Rotate the refresh token; reuse of an old one revokes all sessions |
 | POST | `/api/v1/auth/logout` | Revoke a refresh token |
-| GET | `/api/v1/me` | Current user |
+| GET · PATCH | `/api/v1/me` | My profile / update name, phone, UPI ID (empty string clears) |
 | GET | `/api/v1/tenants/current` | Current tenant and its domains |
 | POST | `/api/v1/admin/tenants` | Create a tenant (needs `X-Admin-Token`) |
 | POST | `/api/v1/trips` · GET `/api/v1/trips/mine` · POST `/api/v1/trips/{id}/cancel` | Trips |
@@ -81,6 +81,8 @@ curl.exe -X POST http://localhost:8080/api/v1/auth/otp/verify -H "Content-Type: 
 | POST | `/api/v1/groups/{id}/join` · `/leave` | Join with a trip / leave |
 | POST | `/api/v1/groups/{id}/confirm` | Confirm my seat; when all confirm the group locks and phones are shared |
 | GET | `/api/v1/groups/mine` · `/api/v1/groups/{id}` | My groups / group detail (members only) |
+| POST · PUT · GET | `/api/v1/groups/{id}/fare` | I booked the cab: record the total (LOCKED → BOOKED) / fix a typo (payer, before anyone paid) / shares, payer's UPI ID and my `upi://pay` link |
+| POST · DELETE | `/api/v1/groups/{id}/fare/shares/{userId}/paid` | Mark a share paid (that rider or the payer) / undo (payer) |
 | GET/POST | `/api/v1/groups/{id}/messages` | Chat history (`?afterId=` for catch-up) / send |
 | WS | `/ws` | STOMP: CONNECT with `Authorization: Bearer`, SUBSCRIBE `/topic/groups/{id}`, SEND `/app/groups/{id}/messages` |
 
@@ -120,11 +122,12 @@ Sending happens on a small background pool after the code is saved. The sign-in 
 cd backend; mvn test
 ```
 
-- **Unit tests:** matching engine, group state machine, trip validation (no database).
+- **Unit tests:** matching engine, group state machine, trip validation, fare split math (shares always add up to the total, over 2,000 random fares) and the UPI link builder (no database).
+- **`FareIntegrationTest`**: profile validation, recording the fare, the seat-weighted split, the exact `upi://pay` link, who may mark what (403), the fare frozen once someone has paid (409), undo, correction, settling, and outsiders getting 404.
 - **`EmailOtpIntegrationTest`**: the app emails the code over SMTP to a Mailpit container; the test reads the email through Mailpit's API, signs in with the code, and checks the request did not wait for SMTP.
 - **Integration tests** (`MilestoneOneIntegrationTest`, needs Docker): start a real PostGIS container with Testcontainers and cover sign-in, OTP brute-force limits, refresh-token reuse detection, tenant isolation, group create/join/leave, **6 users racing for the last seat (exactly one wins)**, and chat over REST and WebSocket.
 - **`MatchingIntegrationTest`** (PostGIS + Redis containers): automatic grouping and joining, no grouping across destinations, confirm → lock → phones shared, deadline handling (drop the unconfirmed, lock or expire, rematch the confirmed), idempotent replay and 422 on a reused key, and a **chaos drill: a worker dies holding unacknowledged trip events; the survivor takes over and matches every trip exactly once**.
 
 ## Roadmap
 
-See [docs/DESIGN.md §17](docs/DESIGN.md#17-milestones). Milestones 1 and 2, the web app and email sign-in are done. Next: fare split with UPI links, then CI and deployment. Postgres row-level security is planned with the second tenant (week 7).
+See [docs/DESIGN.md §17](docs/DESIGN.md#17-milestones). Milestones 1 and 2, the web app, email sign-in and the fare split with UPI links are done. Next: CI and deployment. Postgres row-level security is planned with the second tenant (week 7).

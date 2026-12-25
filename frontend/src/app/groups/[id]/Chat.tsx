@@ -25,7 +25,7 @@ export function Chat({ groupId, myUserId }: { groupId: string; myUserId: string 
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lastIdRef = useRef<number | null>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const merge = (incoming: ChatMessage[]) =>
@@ -74,7 +74,9 @@ export function Chat({ groupId, myUserId }: { groupId: string; myUserId: string 
   }, [groupId]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    // Scroll only the message list; scrollIntoView would also scroll the page to the chat.
+    const list = listRef.current;
+    if (list) list.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
   }, [messages.length]);
 
   async function send(e: React.FormEvent) {
@@ -108,7 +110,7 @@ export function Chat({ groupId, myUserId }: { groupId: string; myUserId: string 
         </span>
       </div>
 
-      <div className="flex max-h-96 min-h-32 flex-col gap-2 overflow-y-auto rounded-xl bg-slate-50 p-3" aria-live="polite">
+      <div ref={listRef} className="flex max-h-96 min-h-32 flex-col gap-2 overflow-y-auto rounded-xl bg-slate-50 p-3" aria-live="polite">
         {messages.length === 0 && <p className="m-auto text-sm text-slate-500">No messages yet. Say hi and agree on a pickup spot.</p>}
         {messages.map((m) => {
           const mine = m.userId === myUserId;
@@ -126,7 +128,6 @@ export function Chat({ groupId, myUserId }: { groupId: string; myUserId: string 
             </div>
           );
         })}
-        <div ref={bottomRef} />
       </div>
 
       <ErrorNote message={error} />

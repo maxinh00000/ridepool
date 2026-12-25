@@ -21,8 +21,10 @@ public class AuthController {
     public record OtpRequest(@NotBlank String email) {}
     public record OtpVerifyRequest(@NotBlank String email, @NotBlank String code, @Size(max = 60) String displayName) {}
     public record RefreshRequest(@NotBlank String refreshToken) {}
-    public record UserView(UUID id, UUID tenantId, String email, String displayName) {
-        static UserView of(AppUser u) { return new UserView(u.getId(), u.getTenantId(), u.getEmail(), u.getDisplayName()); }
+    public record UserView(UUID id, UUID tenantId, String email, String displayName, String phone, String upiId) {
+        public static UserView of(AppUser u) {
+            return new UserView(u.getId(), u.getTenantId(), u.getEmail(), u.getDisplayName(), u.getPhone(), u.getUpiId());
+        }
     }
     public record SignInResponse(String accessToken, long expiresIn, String refreshToken, UserView user) {}
 
@@ -66,13 +68,6 @@ public class AuthController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void logout(@Valid @RequestBody RefreshRequest req) {
         tokens.revoke(req.refreshToken());
-    }
-
-    @GetMapping("/api/v1/me")
-    public UserView me() {
-        return users.findByIdAndTenantId(TenantContext.userId(), TenantContext.tenantId())
-                .map(UserView::of)
-                .orElseThrow(() -> new com.ridepool.common.NotFoundException("User not found"));
     }
 
     private static String displayName(String requested, String email) {

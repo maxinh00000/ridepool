@@ -30,6 +30,9 @@ export const session = {
     localStorage.setItem(REFRESH, r.refreshToken);
     localStorage.setItem(USER, JSON.stringify(r.user));
   },
+  saveUser(user: unknown) {
+    localStorage.setItem(USER, JSON.stringify(user));
+  },
   user() {
     if (typeof window === "undefined") return null;
     const raw = localStorage.getItem(USER);

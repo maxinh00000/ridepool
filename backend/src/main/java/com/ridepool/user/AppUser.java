@@ -28,6 +28,10 @@ public class AppUser {
     /** Revealed to group members only once a group is LOCKED (milestone 2). */
     private String phone;
 
+    /** UPI ID (VPA) co-riders pay to when this user books the cab. */
+    @Column(name = "upi_id")
+    private String upiId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -47,5 +51,10 @@ public class AppUser {
     public String getDisplayName() { return displayName; }
     public String getGender() { return gender; }
     public String getPhone() { return phone; }
+    public String getUpiId() { return upiId; }
     public Instant getCreatedAt() { return createdAt; }
+
+    public void setDisplayName(String displayName) { this.displayName = displayName; }
+    public void setPhone(String phone) { this.phone = phone; }
+    public void setUpiId(String upiId) { this.upiId = upiId; }
 }
