@@ -13,7 +13,7 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.m2 mvn -q -B -DskipTests package \
  && java -Djarmode=tools -jar target/ridepool-backend-*.jar extract --layers --launcher --destination /extracted
 
-FROM eclipse-temurin:21-jre-noble AS runtime
+FROM eclipse-temurin:25-jre-noble AS runtime
 WORKDIR /app
 RUN groupadd --system app && useradd --system --gid app --no-create-home app \
  && apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
