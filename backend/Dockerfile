@@ -4,7 +4,7 @@
 # The jar is built once on the CI machine's own architecture ($BUILDPLATFORM): bytecode runs anywhere,
 # so the arm64 image (Oracle Cloud Ampere) needs no emulated Maven build. Only the JRE stage is per-arch.
 
-FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21 AS build
+FROM --platform=$BUILDPLATFORM maven:3.10.2-eclipse-temurin-27 AS build
 WORKDIR /src
 COPY pom.xml .
 RUN --mount=type=cache,target=/root/.m2 mvn -q -B dependency:go-offline
