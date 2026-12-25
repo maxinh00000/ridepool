@@ -32,6 +32,8 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+# non-secret dev defaults (WS URL), committed on purpose
+!.env.development
 
 # vercel
 .vercel

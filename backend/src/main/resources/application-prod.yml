@@ -1,0 +1,19 @@
+# Production (deploy/docker-compose.prod.yml sets SPRING_PROFILES_ACTIVE=prod).
+# Every secret comes from the environment (deploy/.env on the server); startup fails if one is missing.
+server:
+  forward-headers-strategy: native   # trust X-Forwarded-* from Caddy (Tomcat accepts private-network proxies only)
+  shutdown: graceful
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  jpa:
+    show-sql: false
+
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true                # /actuator/health/liveness and /readiness
+      show-details: never
+  server:
+    port: 8081                       # actuator on its own port: reachable by Docker healthchecks, never via Caddy

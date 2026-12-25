@@ -277,8 +277,9 @@ The response carries a `settled` flag when everyone has paid. The group itself s
 - Spring Boot Actuator + Micrometer → Prometheus → Grafana (free tier).
 - Key metrics: match rate, time-to-match (p50/p99), requests pending by bucket, outbox lag, WebSocket connections, API latency/error rate.
 - Structured JSON logs with `tenant_id`, `request_id`.
-- CI: build + tests on every push; Docker image; deploy to k3s on Oracle Cloud free tier; rollback = redeploy previous image tag.
-- Backups: nightly `pg_dump` to object storage.
+- **CI/CD (done, [DEPLOY.md](DEPLOY.md)):** GitHub Actions runs the Testcontainers suite and the frontend build on every push. On `main` it builds amd64 and arm64 images (built natively, copied into per-arch runtime images), pushes `:<sha>` to GHCR, and deploys over SSH with a pinned host key: `docker compose up -d --wait` on one VM, then a smoke test against `/healthz`. Rollback means setting the previous SHA tag. Chose Docker Compose on one VM over k3s: a single node gives nothing to orchestrate, and compose healthchecks plus `--wait` provide safe rollouts. k3s becomes worth it with a second node.
+- **Edge:** Caddy terminates TLS (automatic Let's Encrypt) and serves `/api` and `/ws` from the same origin as the pages. Actuator runs on a separate port and is exposed only as `/healthz`. The admin API is blocked at the proxy.
+- **Backups:** nightly `pg_dump` (custom format, 14 kept) via `deploy/backup.sh`; copying them off-box (object storage) is still manual.
 
 ## 16. Load testing plan (k6)
 
@@ -293,7 +294,7 @@ The response carries a `settled` flag when everyone has paid. The group itself s
 |---|---|
 | 1–2 | ✅ OTP sign-in + JWT, tenants, post/cancel trips, manual browse & join, chat (single node) |
 | 3–4 | ✅ Matching workers on Redis Streams (leases, XCLAIM, DLQ), PostGIS search, confirmations + deadlines, outbox relay, idempotency keys, chaos test |
-| 5 | Fare split, UPI links, deep links to Uber/Ola, safety features |
+| 5 | ✅ Fare split + UPI links, ✅ CI/CD (multi-arch images, SSH deploy, Caddy HTTPS). Still to do: deep links to Uber/Ola, safety features |
 | 6 | **Pilot at IIIT-B before the next long weekend / semester break** |
 | 7 | Second tenant, **Postgres RLS** (needs a bypass path for the cross-tenant workers), rate limits, k6 load tests, Grafana dashboards |
 | 8 | Write-up: design doc final, case study with real numbers, demo video |

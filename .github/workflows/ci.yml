@@ -1,0 +1,157 @@
+# Every push and pull request: backend tests (real Postgres/Redis/Mailpit via Testcontainers),
+# frontend lint + type-check + build. Pushes to main also publish images and, once the deploy
+# variables exist, roll them out to the server. Setup: docs/DEPLOY.md.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Test
+        run: mvn -B -ntp verify
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: backend/target/surefire-reports/
+          retention-days: 7
+
+  frontend:
+    name: Frontend lint and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run build   # includes the TypeScript check
+
+  images:
+    name: Image (${{ matrix.app }})
+    needs: [backend, frontend]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        app: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Image name
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ridepool-${{ matrix.app }}" >> "$GITHUB_OUTPUT"
+      # QEMU only runs the few RUN lines of the arm64 runtime stage; the builds themselves run natively.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=sha,format=long,prefix=
+            type=raw,value=latest
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.app }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,scope=${{ matrix.app }},mode=max
+
+  deploy:
+    name: Deploy
+    needs: images
+    # Skipped until the DEPLOY_HOST repository variable is set (docs/DEPLOY.md).
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.DEPLOY_HOST != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://${{ vars.DEPLOY_DOMAIN }}
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false   # never interrupt a rollout halfway
+    permissions:
+      contents: read
+      packages: read
+    env:
+      TARGET: ${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}
+      TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: deploy
+      - name: SSH setup
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          # Pinned host key (secret DEPLOY_KNOWN_HOSTS), so a spoofed server cannot receive the registry token.
+          printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          printf 'Host *\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n' > ~/.ssh/config
+      - name: Copy stack files
+        run: scp deploy/docker-compose.prod.yml deploy/Caddyfile deploy/backup.sh "$TARGET:/opt/ridepool/"
+      - name: Roll out ${{ github.sha }}
+        run: |
+          # The job's short-lived token lets the server pull private images; it is removed again at the end.
+          echo "${{ secrets.GITHUB_TOKEN }}" | ssh "$TARGET" "docker login ghcr.io -u '${{ github.actor }}' --password-stdin"
+          ssh "$TARGET" TAG="$TAG" 'sh -s' <<'SCRIPT'
+          set -eu
+          cd /opt/ridepool
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          chmod +x backup.sh
+          # Record what runs; to roll back, put an older commit SHA here and run "up -d" again.
+          sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$TAG/" .env
+          docker compose -f docker-compose.prod.yml pull --quiet
+          docker compose -f docker-compose.prod.yml up -d --remove-orphans --wait --wait-timeout 180
+          docker image prune -f >/dev/null
+          docker compose -f docker-compose.prod.yml ps
+          SCRIPT
+      - name: Smoke test
+        run: |
+          curl -fsS --retry 10 --retry-delay 5 --retry-all-errors "https://${{ vars.DEPLOY_DOMAIN }}/healthz"
+          curl -fsS -o /dev/null "https://${{ vars.DEPLOY_DOMAIN }}/login"
+          echo "Deployed ${{ github.sha }} to https://${{ vars.DEPLOY_DOMAIN }}"

@@ -1,0 +1,39 @@
+# One public origin for the whole app; Caddy gets and renews the TLS certificate by itself.
+# /api and /ws go straight to Spring (Next's dev proxy cannot carry WebSockets); the rest is Next.
+{$DOMAIN} {
+	encode zstd gzip
+
+	# Tenant admin API: not on the internet. Use it from the server:
+	#   docker compose exec backend curl -s -H "X-Admin-Token: ..." localhost:8080/api/v1/admin/tenants ...
+	handle /api/v1/admin/* {
+		respond 404
+	}
+
+	handle /api/* {
+		reverse_proxy backend:8080
+	}
+
+	handle /ws* {
+		reverse_proxy backend:8080
+	}
+
+	# For the deploy smoke test and uptime monitors: UP/DOWN only, no details.
+	handle /healthz {
+		rewrite * /actuator/health/readiness
+		reverse_proxy backend:8081
+	}
+
+	handle {
+		reverse_proxy frontend:3000
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	log
+}

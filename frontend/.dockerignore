@@ -1,0 +1,9 @@
+node_modules
+.next
+.env*
+!.env.development
+npm-debug.log*
+*.tsbuildinfo
+scripts
+README.md
+AGENTS.md

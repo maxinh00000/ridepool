@@ -1,8 +1,10 @@
 # RidePool
 
+[![CI](https://github.com/maxinh00000/ridepool/actions/workflows/ci.yml/badge.svg)](https://github.com/maxinh00000/ridepool/actions/workflows/ci.yml)
+
 Multi-tenant ride-pooling SaaS for verified communities (colleges, companies, events): post a planned trip with a departure window, get grouped with people going the same way, split the fare.
 
-- **Design doc:** [docs/DESIGN.md](docs/DESIGN.md)
+- **Design doc:** [docs/DESIGN.md](docs/DESIGN.md) · **Deployment:** [docs/DEPLOY.md](docs/DEPLOY.md)
 - **Backend:** Spring Boot 4.2 · Java 21 · Spring Security (JWT) · Postgres 17 + PostGIS · Redis 7 (Streams) · Flyway · WebSocket/STOMP
 - **Frontend:** Next.js 16 · React 19 · Tailwind 4 · installable PWA ([frontend/README.md](frontend/README.md))
 
@@ -13,7 +15,8 @@ backend/
   src/main/java/com/ridepool/
     auth/       email OTP sign-in, JWT access tokens, rotating refresh tokens, security config
     tenant/     tenants and their email domains
-    user/       users
+    user/       users and their profile (phone, UPI ID)
+    fare/       fare split (seat-weighted, integer paise) and UPI payment links
     trip/       trip requests: entity, service, REST API
     group/      ride groups: create, suggestions, join, leave, lifecycle state machine
     chat/       group chat over REST + WebSocket (STOMP), membership-checked
@@ -21,11 +24,14 @@ backend/
     outbox/     transactional outbox + relay to Redis Streams
     common/     tenant context, idempotency keys, error mapping, clock
   src/main/resources/
-    db/migration/   Flyway schema (V1 init, V2 auth/domains/groups, V3 matching/deadlines/idempotency)
+    db/migration/   Flyway schema (V1 init, V2 auth/domains/groups, V3 matching/deadlines/idempotency, V4 fare split)
     db/dev/         demo tenant "demo.edu" (dev profile only)
-frontend/           Next.js PWA: sign-in, trips, groups, confirm, live chat
+frontend/           Next.js PWA: sign-in, trips, groups, confirm, live chat, fare and UPI payment, profile
+deploy/             production: compose stack (Caddy, apps, PostGIS, Redis), Caddyfile, .env template, backups
+.github/            CI (tests, multi-arch images to GHCR, SSH deploy), Dependabot
 docker-compose.yml  Postgres+PostGIS (host port 5433), Redis and Mailpit (local inbox) for development
 docs/DESIGN.md      system design
+docs/DEPLOY.md      deployment guide: free Oracle Cloud VM, GitHub Actions secrets, operations
 ```
 
 ## Run locally
@@ -96,7 +102,7 @@ Trips are also matched automatically: a new trip joins the best open group it fi
 | `OTP_PEPPER` | Secret mixed into stored code hashes (at least 16 chars) |
 | `ADMIN_TOKEN` | Enables the admin tenant API; empty disables it |
 | `DB_URL`, `DB_USER`, `DB_PASSWORD`, `REDIS_HOST` | Infrastructure |
-| `WS_ALLOWED_ORIGINS` | Allowed WebSocket origins |
+| `WS_ALLOWED_ORIGINS` | Allowed WebSocket origins (the prod compose file sets `https://$DOMAIN`) |
 | `MATCHING_ENABLED` | Run the matching worker on this node (default `true`); nodes share the 8 partitions through Redis leases |
 | `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD` | SMTP server for sign-in codes (required outside dev; startup fails without it) |
 | `MAIL_FROM` | Sender, e.g. `RidePool <no-reply@yourdomain>` |
@@ -128,6 +134,17 @@ cd backend; mvn test
 - **Integration tests** (`MilestoneOneIntegrationTest`, needs Docker): start a real PostGIS container with Testcontainers and cover sign-in, OTP brute-force limits, refresh-token reuse detection, tenant isolation, group create/join/leave, **6 users racing for the last seat (exactly one wins)**, and chat over REST and WebSocket.
 - **`MatchingIntegrationTest`** (PostGIS + Redis containers): automatic grouping and joining, no grouping across destinations, confirm → lock → phones shared, deadline handling (drop the unconfirmed, lock or expire, rematch the confirmed), idempotent replay and 422 on a reused key, and a **chaos drill: a worker dies holding unacknowledged trip events; the survivor takes over and matches every trip exactly once**.
 
+## CI and deployment
+
+Every push and pull request runs the backend tests (Testcontainers) and the frontend lint and build in GitHub Actions. Pushes to `main` also build amd64 and arm64 images, push them to GHCR tagged with the commit SHA, and deploy them over SSH to a single VM running [`deploy/docker-compose.prod.yml`](deploy/docker-compose.prod.yml) behind Caddy (automatic HTTPS). Setup, operations, rollback and backups: [docs/DEPLOY.md](docs/DEPLOY.md).
+
+Build the images locally:
+
+```powershell
+docker build -t ridepool-backend backend
+docker build -t ridepool-frontend frontend
+```
+
 ## Roadmap
 
-See [docs/DESIGN.md §17](docs/DESIGN.md#17-milestones). Milestones 1 and 2, the web app, email sign-in and the fare split with UPI links are done. Next: CI and deployment. Postgres row-level security is planned with the second tenant (week 7).
+See [docs/DESIGN.md §17](docs/DESIGN.md#17-milestones). Milestones 1 and 2, the web app, email sign-in, the fare split with UPI links, CI and the deployment pipeline are done. Next: run it on a server and pilot it. Postgres row-level security is planned with the second tenant (week 7).

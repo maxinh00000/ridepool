@@ -8,7 +8,16 @@ import { formatTime } from "@/lib/format";
 import type { ChatMessage } from "@/lib/types";
 
 // The socket goes straight to the backend: the Next dev server does not proxy WebSockets.
-const WS_URL = process.env.NEXT_PUBLIC_WS_URL ?? "ws://localhost:8080/ws";
+/**
+ * STOMP endpoint. In production the reverse proxy serves /ws on the same origin as the page, so the
+ * URL follows wherever the app is hosted. `next dev` sets NEXT_PUBLIC_WS_URL (.env.development)
+ * because there the backend runs on its own port.
+ */
+function wsUrl(): string {
+  if (process.env.NEXT_PUBLIC_WS_URL) return process.env.NEXT_PUBLIC_WS_URL;
+  const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${scheme}//${window.location.host}/ws`;
+}
 
 type Status = "connecting" | "live" | "offline";
 
@@ -48,7 +57,7 @@ export function Chat({ groupId, myUserId }: { groupId: string; myUserId: string 
     };
 
     const client = new Client({
-      brokerURL: WS_URL,
+      brokerURL: wsUrl(),
       reconnectDelay: 3000,
       heartbeatIncoming: 20000,
       heartbeatOutgoing: 20000,

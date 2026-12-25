@@ -1,0 +1,85 @@
+# Production stack: one VM, everything in Docker. See docs/DEPLOY.md.
+#   cd /opt/ridepool && docker compose -f docker-compose.prod.yml up -d
+# Settings and secrets come from .env next to this file (copy .env.example).
+# Only Caddy is published; Postgres, Redis and the apps are reachable only inside the compose network.
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"   # HTTP/3
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data          # certificates: keep this volume, or Let's Encrypt rate limits bite
+      - caddy_config:/config
+    depends_on:
+      backend: { condition: service_healthy }
+      frontend: { condition: service_healthy }
+    logging: *logging
+
+  backend:
+    image: ${IMAGE_PREFIX}/ridepool-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    env_file: .env                 # JWT_SECRET, OTP_PEPPER, MAIL_*, ADMIN_TOKEN
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      DB_URL: jdbc:postgresql://postgres:5432/ridepool
+      DB_USER: ridepool
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      REDIS_HOST: redis
+      WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-https://${DOMAIN}}   # browsers may open the chat socket only from here
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    logging: *logging
+
+  frontend:
+    image: ${IMAGE_PREFIX}/ridepool-frontend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    logging: *logging
+
+  postgres:
+    image: ${IMAGE_PREFIX}/ridepool-postgis:${POSTGIS_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ridepool
+      POSTGRES_USER: ridepool
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backups:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ridepool -d ridepool"]
+      interval: 5s
+      retries: 20
+    shm_size: 256mb
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Streams and leases live here: persist them, and never evict keys under memory pressure.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+    logging: *logging
+
+volumes:
+  caddy_data:
+  caddy_config:
+  pgdata:
+  redisdata:
