@@ -1,0 +1,25 @@
+# Build
+target/
+*.class
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+
+# Env / secrets
+.env
+*.env.local
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Personal notes
+Resources_Proj.pdf
+
+# Personal notes
+Resources_Proj.pdf

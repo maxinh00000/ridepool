@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: postgis/postgis:17-3.5
+    environment:
+      POSTGRES_DB: ridepool
+      POSTGRES_USER: ridepool
+      POSTGRES_PASSWORD: ridepool
+    ports:
+      - "5433:5432"   # host 5433, so it doesn't clash with a locally installed PostgreSQL on 5432
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ridepool -d ridepool"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  pgdata:

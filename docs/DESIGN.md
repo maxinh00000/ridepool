@@ -1,0 +1,270 @@
+# RidePool — System Design
+
+> Working name. A multi-tenant SaaS that lets verified members of a community (a college, a company, an event) pool pre-planned rides: post a trip with a time window, get grouped with people going the same way, and split the fare.
+
+Status: v0.2, milestone 1 implemented · Owner: you · Last updated: 2026-12-25
+
+---
+
+## 1. Problem
+
+Before every holiday, long weekend and semester end, hundreds of students leave campus for the same few places (airport, railway station, bus stand) within the same few hours. Today they coordinate through WhatsApp groups:
+
+- Messages get buried; people end up travelling alone and paying 3–4× more.
+- There is no verification: anyone in a forwarded group can join.
+- Splitting the fare and chasing payments is awkward.
+
+Uber/Ola pooling does not solve this: it matches strangers on demand within minutes, has low match rates, and has been repeatedly paused. Our users know days in advance when they leave, and they trust people from their own community.
+
+## 2. Goals and non-goals
+
+**Goals**
+1. Verified-community pooling: only users with an allowed email domain can join a tenant.
+2. Pre-planned matching on route + time window + luggage + preferences.
+3. Group lifecycle with confirmation deadlines and automatic waitlist refill.
+4. Real-time group chat and status updates.
+5. Fair fare split, settled through UPI links.
+6. Multi-tenant SaaS: self-serve onboarding, per-tenant config, admin analytics, plan limits.
+
+**Non-goals (v1)**
+- We do not run vehicles, employ drivers or dispatch cabs. Booking happens in Uber/Ola/any taxi through deep links.
+- We do not hold or move money (no payment-aggregator licence needed).
+- No live GPS tracking of the ride (v2: share-trip link).
+
+## 3. Users and tenants
+
+| Role | Can do |
+|---|---|
+| Member | Post trips, join/leave groups, chat, confirm, split fare, rate |
+| Tenant admin | Configure domains, preset places, rules (women-only option, group size), see analytics |
+| Platform admin (us) | Manage tenants, plans, abuse reports, global metrics |
+
+A **tenant** is an organization: `IIIT Bangalore`, `Acme Corp Bengaluru`, `Infin8 2027`. Users belong to exactly one tenant, determined by their verified email domain.
+
+## 4. Core user flow
+
+1. Sign in with work/college email → OTP → JWT.
+2. Post a trip: origin (preset or map pin), destination, `departure window [earliest, latest]`, bags, seats, preferences.
+3. Matching assigns the request to a group (instantly if possible, otherwise in the next batch run).
+4. Members get notified, see each other's first names and chat.
+5. Each member confirms before `confirm_deadline`. Unconfirmed members are released; waitlisted requests fill the spot.
+6. Group becomes `LOCKED`; phone numbers are revealed; one member books the cab via deep link.
+7. After the ride: enter actual fare → split computed → UPI links → mark paid → rate.
+
+## 5. Capacity estimates
+
+Per campus of ~5,000 students:
+
+- Normal week: ~50–200 trip requests/day.
+- Holiday spike: ~2,000 requests within ~6 hours → ~0.1 req/s average, bursts of 20–50 req/s when a notification goes out.
+- Chat: ~10 messages per group, ~500 groups at peak → trivial for one node.
+
+Target design point for load tests: **50 tenants, 10k requests in 10 minutes, p99 time-to-match < 2 s, API p99 < 200 ms.** The system is not throughput-bound; the interesting problems are **correctness under concurrency** (no person in two groups), **matching quality**, and **reliable state transitions and notifications**.
+
+## 6. Architecture
+
+```
+ Next.js PWA
+     │ REST (JSON)           WebSocket (STOMP)
+     ▼                            ▼
+┌───────────────────────────────────────────┐
+│ Spring Boot app (stateless, N replicas)   │
+│  ├─ auth / tenants / users                │
+│  ├─ trips / groups (state machine)        │
+│  ├─ chat + realtime gateway               │
+│  ├─ matching workers  ◄── Redis Streams   │
+│  └─ outbox relay → notification senders   │
+└───────┬───────────────────┬───────────────┘
+        │                   │
+ Postgres 17 + PostGIS    Redis 7
+ (source of truth)        (streams, pub/sub, locks,
+                           rate limits, cache)
+        │
+ OSRM (self-hosted, OpenStreetMap) for road distance & detour
+```
+
+**Why a modular monolith first:** one deployable keeps transactions simple and the project finishable. Modules communicate through well-defined services and events, so the matching worker and the realtime gateway can be split into separate deployments later (and the doc can show that split as the scaling step).
+
+### Modules (Java packages)
+
+| Package | Responsibility |
+|---|---|
+| `tenant` | Tenants, allowed domains, settings, plans |
+| `user` | Users, OTP sign-in, JWT |
+| `trip` | Trip requests: create, cancel, list |
+| `group` | Ride groups, membership, lifecycle state machine |
+| `matching` | Candidate search, scoring, group formation, workers |
+| `chat` | Messages, WebSocket topics |
+| `outbox` | Transactional outbox + relay to notifications |
+| `common` | Tenant context, errors, idempotency, rate limiting |
+
+## 7. Data model
+
+All tables carry `tenant_id`. Times are `timestamptz` in UTC.
+
+```
+tenants(id, slug, name, allowed_domains[], settings jsonb, plan, created_at)
+users(id, tenant_id, email, display_name, gender, rating_avg, rating_count, created_at)
+trip_requests(
+  id, tenant_id, user_id,
+  origin_lat, origin_lng, origin_label,
+  dest_lat,   dest_lng,   dest_label,
+  origin_geo  geography(Point)  GENERATED from lat/lng,
+  dest_geo    geography(Point)  GENERATED from lat/lng,
+  depart_earliest, depart_latest,
+  depart_window tstzrange GENERATED,
+  bags, seats, women_only,
+  status (PENDING|MATCHED|CANCELLED|EXPIRED),
+  group_id, version, created_at)
+ride_groups(id, tenant_id, status, capacity, seats_taken,
+            dest_label, depart_at, confirm_deadline, version, created_at)
+group_members(group_id, trip_request_id, user_id, confirmed_at, joined_at)
+messages(id, tenant_id, group_id, user_id, body, created_at)
+fare_splits(group_id, user_id, amount_paise, paid_at)
+outbox_events(id, tenant_id, aggregate_type, aggregate_id, event_type,
+              payload jsonb, created_at, published_at)
+idempotency_keys(key, tenant_id, user_id, response_hash, created_at)
+```
+
+**Indexes and why they exist**
+
+| Index | Serves |
+|---|---|
+| `GIST (dest_geo)` on `trip_requests` | "pending requests whose destination is within R metres" |
+| `GIST (depart_window)` | "windows that overlap mine" (`&&` operator) |
+| `(tenant_id, status)` partial `WHERE status='PENDING'` | Matching only ever scans pending requests of one tenant |
+| `UNIQUE (trip_request_id)` on `group_members` | **Hard guarantee**: a request can be in at most one group |
+| `(group_id, created_at)` on `messages` | Chat history pagination and reconnect catch-up |
+| `(published_at) WHERE published_at IS NULL` on `outbox_events` | Relay polls only unpublished events |
+
+## 8. Matching
+
+### 8.1 Candidate search
+For a new request `r`:
+
+```sql
+SELECT ... FROM trip_requests c
+WHERE c.tenant_id = :tenant
+  AND c.status = 'PENDING'
+  AND c.id <> :r
+  AND ST_DWithin(c.dest_geo,   :r_dest,   :destRadiusM)
+  AND ST_DWithin(c.origin_geo, :r_origin, :originRadiusM)
+  AND c.depart_window && :r_window
+  AND (NOT :women_only OR c.women_only)
+LIMIT 50;
+```
+
+Plus open groups (`status IN ('OPEN','FORMING')`) with free seats near the same destination and departure time.
+
+### 8.2 Scoring
+Score in `[0, 1]`, weighted sum of:
+
+- **Time overlap**: overlap minutes / shorter window.
+- **Destination closeness**: `1 − dist(destA, destB) / destRadius`. v2 replaces this with OSRM detour ratio: `(route A→B via both drops) / (direct route)`.
+- **Capacity fit**: seats and bags within vehicle limits (hard constraint: reject if not).
+- **Preferences**: women-only is a hard filter; ratings are a small bonus.
+
+Candidates below a threshold (e.g. 0.55) are not grouped.
+
+### 8.3 Group formation
+Optimal grouping is a set-packing problem (NP-hard). We use two complementary strategies:
+
+1. **Instant greedy**: on `trip.created`, join the best-scoring open group with space, else form a new group with the best candidate(s).
+2. **Batch re-optimization** every N minutes during spikes: take all pending requests in a bucket, sort by window start, greedily pack groups up to capacity maximizing total score.
+
+Trade-off: instant matching gives fast feedback; batch matching gives better groups when many requests arrive at once. Both are written as pure functions (`GreedyGrouper`) so they are unit-testable without a database.
+
+### 8.4 Concurrency: never put one person in two groups
+Two workers could pick the same pending request at the same time. Defence in depth:
+
+1. **Partitioned ownership.** Each request is published to a Redis Stream partition keyed by `hash(tenant_id, dest_geohash5) mod P`. One consumer owns a partition, so requests that could match each other are processed by the same worker sequentially.
+2. **Row locks.** The worker locks candidates with `SELECT ... FOR UPDATE SKIP LOCKED`, so even after a rebalance two workers never grab the same rows.
+3. **Optimistic locking** on `ride_groups.version` when adding members.
+4. **Database constraint.** `UNIQUE (trip_request_id)` on `group_members` makes a double assignment impossible even if the code is wrong.
+
+### 8.5 Idempotency
+`POST /trips`, `POST /groups/{id}/join`, `/confirm`, `/leave` accept an `Idempotency-Key` header. The key and the response are stored for 24 h; a retry returns the original response instead of acting twice.
+
+## 9. Group lifecycle
+
+```
+          join/match              all confirmed or            booked
+ OPEN ───────────────► FORMING ─── deadline w/ ≥2 ───► LOCKED ─────► BOOKED ──► COMPLETED
+  │                      │         confirmed              │
+  │                      │ deadline, <2 confirmed         │ everyone left
+  └──────────────► EXPIRED ◄──────┘                       └──────► CANCELLED
+```
+
+- Transitions are enforced in one place (`GroupStatus.canTransitionTo`) and persisted with optimistic locking.
+- Timeouts (confirm deadline) are scheduled as delayed jobs (Redis sorted set keyed by due time, polled by a scheduler). The job is idempotent: it re-reads the group and does nothing if the state already moved on.
+- When a member is released, their trip request goes back to `PENDING` and is re-published to matching.
+
+## 10. Reliable notifications: transactional outbox
+
+Every state change writes an `outbox_events` row **in the same transaction** as the change. A relay polls unpublished rows, sends them to the notification channel (email / web push / WhatsApp later) and marks them published.
+
+- Crash before commit → neither change nor event exists.
+- Crash after commit, before send → relay resends on restart.
+- Duplicate sends are prevented by consumers deduplicating on `event id`.
+
+## 11. Real-time
+
+- Spring WebSocket + STOMP. Topic per group: `/topic/groups/{groupId}`.
+- App nodes are stateless; a message posted on node A is persisted, then broadcast through Redis pub/sub so subscribers on node B receive it.
+- On reconnect the client sends `lastMessageId`; the server replays newer messages from Postgres.
+- Authorization: subscribing to a group topic requires membership (checked in a channel interceptor).
+
+## 12. Multi-tenancy
+
+- **Isolation:** every query filters by `tenant_id` from the authenticated JWT (never from the request body). Milestone 2 adds Postgres **row-level security** (`SET app.tenant_id` per transaction + `FORCE ROW LEVEL SECURITY`) as a second line of defence.
+- **Onboarding:** a tenant admin signs up, verifies a domain (DNS TXT or admin email), adds preset places, sets rules.
+- **Noisy neighbours:** per-tenant rate limits (token bucket in Redis) and per-tenant stream partitions so one big college's holiday spike cannot starve others.
+- **Plans:** Free (colleges, up to N active users) and Paid (companies; per active user per month). Limits enforced in the service layer.
+- **Analytics per tenant:** trips, match rate, money saved, estimated CO₂ saved.
+
+## 13. Security and safety
+
+- Email OTP: 6 digits, 10 min expiry, 5 attempts, rate-limited per email and IP; codes stored hashed.
+- JWT access tokens (15 min) + refresh tokens (rotating, stored hashed).
+- Phone numbers revealed only to members of a `LOCKED` group.
+- Women-only groups as a hard filter; report/block users; ratings.
+- OWASP basics: validation on all inputs, no secrets in code, parameterized queries, CORS restricted.
+
+## 14. Fare split
+
+- Equal split when everyone has the same drop point.
+- Otherwise proportional to each member's direct-route distance (from OSRM).
+- Amounts stored in paise (integers, never floating point).
+- Settlement through `upi://pay?...` deep links; members mark "paid". We never hold money.
+
+## 15. Observability and operations
+
+- Spring Boot Actuator + Micrometer → Prometheus → Grafana (free tier).
+- Key metrics: match rate, time-to-match (p50/p99), requests pending by bucket, outbox lag, WebSocket connections, API latency/error rate.
+- Structured JSON logs with `tenant_id`, `request_id`.
+- CI: build + tests on every push; Docker image; deploy to k3s on Oracle Cloud free tier; rollback = redeploy previous image tag.
+- Backups: nightly `pg_dump` to object storage.
+
+## 16. Load testing plan (k6)
+
+1. Seed 50 tenants × 2,000 users.
+2. Ramp to 10k trip requests in 10 minutes, concentrated around 3 destinations and 2 time windows (holiday pattern).
+3. Measure: API p99, time-to-match p99, match rate, double-assignment count (must be 0), outbox lag.
+4. Chaos run: kill a matching worker mid-test; verify no lost or duplicated assignments.
+
+## 17. Milestones
+
+| Week | Deliverable |
+|---|---|
+| 1–2 | ✅ OTP sign-in + JWT, tenants, post/cancel trips, manual browse & join, chat (single node) |
+| 3–4 | Matching workers on Redis Streams, PostGIS search, state machine + deadlines, outbox |
+| 5 | Fare split, UPI links, deep links to Uber/Ola, safety features |
+| 6 | **Pilot at IIIT-B before the next long weekend / semester break** |
+| 7 | Second tenant, RLS, rate limits, k6 load tests, Grafana dashboards |
+| 8 | Write-up: design doc final, case study with real numbers, demo video |
+
+## 18. Open questions
+
+- Batch interval during spikes: fixed (2 min) or adaptive to queue depth?
+- Should users be allowed to pick a group manually, or only accept/reject suggested matches?
+- OSRM on the free VM: India extract needs ~8–10 GB RAM to preprocess; may need to use a Karnataka-only extract.

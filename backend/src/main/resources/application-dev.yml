@@ -1,0 +1,14 @@
+# Local development. Loads demo seed data and prints one-time codes to the log.
+# These secrets are for local use only; production reads them from environment variables.
+spring:
+  flyway:
+    locations: classpath:db/migration,classpath:db/dev
+
+ridepool:
+  auth:
+    jwt-secret: ZGV2LW9ubHktc2VjcmV0LWNoYW5nZS1tZS0zMi1ieXRlcy1taW5pbXVt
+    otp-pepper: dev-only-pepper-change-me
+  platform:
+    admin-token: dev-admin-token
+  websocket:
+    allowed-origins: "*"

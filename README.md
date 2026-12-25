@@ -1,0 +1,101 @@
+# RidePool
+
+Multi-tenant ride-pooling SaaS for verified communities (colleges, companies, events): post a planned trip with a departure window, get grouped with people going the same way, split the fare.
+
+- **Design doc:** [docs/DESIGN.md](docs/DESIGN.md)
+- **Backend:** Spring Boot 4.2 · Java 21 · Spring Security (JWT) · Postgres 17 + PostGIS · Redis 7 · Flyway · WebSocket/STOMP
+
+## Layout
+
+```
+backend/
+  src/main/java/com/ridepool/
+    auth/       email OTP sign-in, JWT access tokens, rotating refresh tokens, security config
+    tenant/     tenants and their email domains
+    user/       users
+    trip/       trip requests: entity, service, REST API
+    group/      ride groups: create, suggestions, join, leave, lifecycle state machine
+    chat/       group chat over REST + WebSocket (STOMP), membership-checked
+    matching/   scoring + greedy group formation (pure Java, unit-tested)
+    outbox/     transactional outbox for reliable events
+    common/     tenant context, error mapping, clock
+  src/main/resources/
+    db/migration/   Flyway schema (V1 init, V2 auth/domains/groups)
+    db/dev/         demo tenant "demo.edu" (dev profile only)
+docker-compose.yml  Postgres+PostGIS (host port 5433) and Redis for local development
+docs/DESIGN.md      system design
+```
+
+## Run locally
+
+Prerequisites: Java 21, Maven 3.9+, Docker Desktop (running).
+
+```powershell
+docker compose up -d
+```
+
+```powershell
+cd backend; mvn spring-boot:run
+```
+
+Postgres runs on host port **5433** so it does not clash with a locally installed PostgreSQL on 5432.
+
+### Try the API (dev profile)
+
+1. Request a code for any `@demo.edu` address. In dev, the code is printed in the app log (`[DEV] One-time code for ...`).
+
+```powershell
+curl.exe -X POST http://localhost:8080/api/v1/auth/otp/request -H "Content-Type: application/json" -d '{\"email\":\"asha@demo.edu\"}'
+```
+
+2. Exchange it for tokens (replace 123456 with the code from the log):
+
+```powershell
+curl.exe -X POST http://localhost:8080/api/v1/auth/otp/verify -H "Content-Type: application/json" -d '{\"email\":\"asha@demo.edu\",\"code\":\"123456\"}'
+```
+
+3. Call the API with `Authorization: Bearer <accessToken>`.
+
+### Endpoints (milestone 1)
+
+| Method | Path | What it does |
+|---|---|---|
+| POST | `/api/v1/auth/otp/request` | Email a one-time code (domain must belong to a tenant) |
+| POST | `/api/v1/auth/otp/verify` | Code → access token (15 min) + refresh token (30 days) |
+| POST | `/api/v1/auth/refresh` | Rotate the refresh token; reuse of an old one revokes all sessions |
+| POST | `/api/v1/auth/logout` | Revoke a refresh token |
+| GET | `/api/v1/me` | Current user |
+| GET | `/api/v1/tenants/current` | Current tenant and its domains |
+| POST | `/api/v1/admin/tenants` | Create a tenant (needs `X-Admin-Token`) |
+| POST | `/api/v1/trips` · GET `/api/v1/trips/mine` · POST `/api/v1/trips/{id}/cancel` | Trips |
+| POST | `/api/v1/groups` | Start a group from my trip |
+| GET | `/api/v1/groups/suggestions?tripId=` | Open groups my trip fits, best match first |
+| POST | `/api/v1/groups/{id}/join` · `/leave` | Join with a trip / leave |
+| GET | `/api/v1/groups/mine` · `/api/v1/groups/{id}` | My groups / group detail (members only) |
+| GET/POST | `/api/v1/groups/{id}/messages` | Chat history (`?afterId=` for catch-up) / send |
+| WS | `/ws` | STOMP: CONNECT with `Authorization: Bearer`, SUBSCRIBE `/topic/groups/{id}`, SEND `/app/groups/{id}/messages` |
+
+### Configuration (non-dev)
+
+| Env var | Purpose |
+|---|---|
+| `JWT_SECRET` | Base64 HMAC key, at least 32 bytes (startup fails without it) |
+| `OTP_PEPPER` | Secret mixed into stored code hashes (at least 16 chars) |
+| `ADMIN_TOKEN` | Enables the admin tenant API; empty disables it |
+| `DB_URL`, `DB_USER`, `DB_PASSWORD`, `REDIS_HOST` | Infrastructure |
+| `WS_ALLOWED_ORIGINS` | Allowed WebSocket origins |
+
+Outside dev there is no email sender yet: plug a real `OtpSender` in before deploying.
+
+## Tests
+
+```powershell
+cd backend; mvn test
+```
+
+- **Unit tests:** matching engine, group state machine, trip validation (no database).
+- **Integration tests** (`MilestoneOneIntegrationTest`, needs Docker): start a real PostGIS container with Testcontainers and cover sign-in, OTP brute-force limits, refresh-token reuse detection, tenant isolation, group create/join/leave, **6 users racing for the last seat (exactly one wins)**, and chat over REST and WebSocket.
+
+## Roadmap
+
+See [docs/DESIGN.md §17](docs/DESIGN.md#17-milestones). Milestone 1 is done; next is milestone 2: automatic matching workers on Redis Streams, confirmation deadlines, outbox relay and notifications.

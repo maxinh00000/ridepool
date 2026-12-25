@@ -1,0 +1,51 @@
+package com.ridepool.user;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import java.time.Instant;
+import java.util.UUID;
+
+@Entity
+@Table(name = "users")
+public class AppUser {
+
+    @Id
+    private UUID id;
+
+    @Column(name = "tenant_id", nullable = false, updatable = false)
+    private UUID tenantId;
+
+    @Column(nullable = false, updatable = false)
+    private String email;
+
+    @Column(name = "display_name", nullable = false)
+    private String displayName;
+
+    private String gender;
+
+    /** Revealed to group members only once a group is LOCKED (milestone 2). */
+    private String phone;
+
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private Instant createdAt;
+
+    protected AppUser() {}
+
+    public AppUser(UUID tenantId, String email, String displayName) {
+        this.id = UUID.randomUUID();
+        this.tenantId = tenantId;
+        this.email = email;
+        this.displayName = displayName;
+        this.createdAt = Instant.now();
+    }
+
+    public UUID getId() { return id; }
+    public UUID getTenantId() { return tenantId; }
+    public String getEmail() { return email; }
+    public String getDisplayName() { return displayName; }
+    public String getGender() { return gender; }
+    public String getPhone() { return phone; }
+    public Instant getCreatedAt() { return createdAt; }
+}
