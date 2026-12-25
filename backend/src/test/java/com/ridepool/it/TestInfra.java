@@ -3,6 +3,7 @@ package com.ridepool.it;
 import com.ridepool.auth.OtpSender;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
@@ -27,6 +28,7 @@ public class TestInfra {
     }
 
     @Bean
+    @ConditionalOnProperty(name = "ridepool.otp.sender", havingValue = "capture")
     CapturingOtpSender capturingOtpSender() {
         return new CapturingOtpSender();
     }

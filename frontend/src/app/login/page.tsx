@@ -84,6 +84,19 @@ export default function LoginPage() {
           <button className="btn-primary" disabled={busy}>
             {busy ? "Sending…" : "Send code"}
           </button>
+          <button
+            type="button"
+            className="text-sm text-brand hover:underline disabled:text-slate-400 disabled:no-underline"
+            disabled={!email.includes("@")}
+            onClick={() => {
+              // Coming back from the mail app can reload this page; let people use the code they already have.
+              setInfo(`Enter the code we emailed to ${email.trim()}.`);
+              setError(null);
+              setStep("code");
+            }}
+          >
+            I already have a code
+          </button>
           <p className="text-xs text-slate-500">
             Only emails from domains your organisation registered can sign in. That is how everyone in a pool is verified.
           </p>

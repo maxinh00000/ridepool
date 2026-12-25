@@ -24,7 +24,7 @@ backend/
     db/migration/   Flyway schema (V1 init, V2 auth/domains/groups, V3 matching/deadlines/idempotency)
     db/dev/         demo tenant "demo.edu" (dev profile only)
 frontend/           Next.js PWA: sign-in, trips, groups, confirm, live chat
-docker-compose.yml  Postgres+PostGIS (host port 5433) and Redis for local development
+docker-compose.yml  Postgres+PostGIS (host port 5433), Redis and Mailpit (local inbox) for development
 docs/DESIGN.md      system design
 ```
 
@@ -44,13 +44,13 @@ cd backend; mvn spring-boot:run
 cd frontend; npm install; npm run dev
 ```
 
-Open http://localhost:3000 and sign in as `asha@demo.edu`. The dev backend prints the one-time code in its log. Sign in as `ravi@demo.edu` in a private window and post a similar trip: the matcher groups you within a second or two.
+Open http://localhost:3000 and sign in as `asha@demo.edu`. The code arrives in the local Mailpit inbox at http://localhost:8025 (the dev backend also prints it in its log). Sign in as `ravi@demo.edu` in a private window and post a similar trip: the matcher groups you within a second or two.
 
 Postgres runs on host port **5433** so it does not clash with a locally installed PostgreSQL on 5432.
 
 ### Try the API (dev profile)
 
-1. Request a code for any `@demo.edu` address. In dev, the code is printed in the app log (`[DEV] One-time code for ...`).
+1. Request a code for any `@demo.edu` address. In dev, the email lands in Mailpit (http://localhost:8025) and the code is also printed in the app log (`[DEV] One-time code for ...`).
 
 ```powershell
 curl.exe -X POST http://localhost:8080/api/v1/auth/otp/request -H "Content-Type: application/json" -d '{\"email\":\"asha@demo.edu\"}'
@@ -96,8 +96,23 @@ Trips are also matched automatically: a new trip joins the best open group it fi
 | `DB_URL`, `DB_USER`, `DB_PASSWORD`, `REDIS_HOST` | Infrastructure |
 | `WS_ALLOWED_ORIGINS` | Allowed WebSocket origins |
 | `MATCHING_ENABLED` | Run the matching worker on this node (default `true`); nodes share the 8 partitions through Redis leases |
+| `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD` | SMTP server for sign-in codes (required outside dev; startup fails without it) |
+| `MAIL_FROM` | Sender, e.g. `RidePool <no-reply@yourdomain>` |
+| `MAIL_STARTTLS`, `MAIL_AUTH` | Default `true`; set `false` only for a local catcher like Mailpit |
 
-Outside dev there is no email sender yet: plug a real `OtpSender` in before deploying.
+### Email
+
+Sign-in codes are sent over plain SMTP, so any provider works. Free tiers that cover a campus pilot:
+
+| Provider | Free tier | Settings |
+|---|---|---|
+| Brevo | 300 emails/day | `MAIL_HOST=smtp-relay.brevo.com`, `MAIL_PORT=587`, SMTP login and key from the dashboard |
+| Gmail | about 500/day | `MAIL_HOST=smtp.gmail.com`, `MAIL_PORT=587`, your address plus an [app password](https://myaccount.google.com/apppasswords) (needs 2-step verification) |
+| Resend | 3,000/month | `MAIL_HOST=smtp.resend.com`, `MAIL_PORT=587`, `MAIL_USERNAME=resend`, API key as the password |
+
+For good delivery to college inboxes, send from a domain you control with SPF and DKIM set up (the provider walks you through it). Use Gmail only for testing, since mail from a personal address looks like spam at scale.
+
+Sending happens on a small background pool after the code is saved. The sign-in request returns at once, transient SMTP failures are retried with backoff, and logs show only masked addresses (`a***@demo.edu`), never codes. Printing codes to the log (`ridepool.otp.log-codes`, or the `log` sender) is refused outside the dev profile.
 
 ## Tests
 
@@ -106,9 +121,10 @@ cd backend; mvn test
 ```
 
 - **Unit tests:** matching engine, group state machine, trip validation (no database).
+- **`EmailOtpIntegrationTest`**: the app emails the code over SMTP to a Mailpit container; the test reads the email through Mailpit's API, signs in with the code, and checks the request did not wait for SMTP.
 - **Integration tests** (`MilestoneOneIntegrationTest`, needs Docker): start a real PostGIS container with Testcontainers and cover sign-in, OTP brute-force limits, refresh-token reuse detection, tenant isolation, group create/join/leave, **6 users racing for the last seat (exactly one wins)**, and chat over REST and WebSocket.
 - **`MatchingIntegrationTest`** (PostGIS + Redis containers): automatic grouping and joining, no grouping across destinations, confirm → lock → phones shared, deadline handling (drop the unconfirmed, lock or expire, rematch the confirmed), idempotent replay and 422 on a reused key, and a **chaos drill: a worker dies holding unacknowledged trip events; the survivor takes over and matches every trip exactly once**.
 
 ## Roadmap
 
-See [docs/DESIGN.md §17](docs/DESIGN.md#17-milestones). Milestones 1 and 2 and the web app are done. Next: a real email `OtpSender`, fare split with UPI links, then CI and deployment. Postgres row-level security is planned with the second tenant (week 7).
+See [docs/DESIGN.md §17](docs/DESIGN.md#17-milestones). Milestones 1 and 2, the web app and email sign-in are done. Next: fare split with UPI links, then CI and deployment. Postgres row-level security is planned with the second tenant (week 7).

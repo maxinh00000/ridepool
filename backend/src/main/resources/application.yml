@@ -19,6 +19,18 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+  mail:                      # SMTP for sign-in codes (Brevo, Gmail app password, Resend, ...)
+    host: ${MAIL_HOST:}
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${MAIL_AUTH:true}
+      mail.smtp.starttls.enable: ${MAIL_STARTTLS:true}
+      mail.smtp.starttls.required: ${MAIL_STARTTLS:true}
+      mail.smtp.connectiontimeout: 10000
+      mail.smtp.timeout: 10000
+      mail.smtp.writetimeout: 10000
   task:
     scheduling:
       pool:
@@ -28,6 +40,9 @@ ridepool:
   auth:
     jwt-secret: ${JWT_SECRET:}          # base64, >= 32 bytes; startup fails if missing
     otp-pepper: ${OTP_PEPPER:}
+  otp:
+    sender: smtp                        # smtp, or log (dev profile only)
+    from: ${MAIL_FROM:}                 # e.g. "RidePool <no-reply@yourdomain>"
   platform:
     admin-token: ${ADMIN_TOKEN:}        # empty disables the admin tenant API
   websocket:

@@ -1,13 +1,24 @@
-# Local development. Loads demo seed data and prints one-time codes to the log.
+# Local development. Loads demo seed data. Sign-in emails go to Mailpit (docker compose,
+# inbox at http://localhost:8025) and the code is also printed to the log.
 # These secrets are for local use only; production reads them from environment variables.
 spring:
   flyway:
     locations: classpath:db/migration,classpath:db/dev
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+    properties:
+      mail.smtp.auth: ${MAIL_AUTH:false}
+      mail.smtp.starttls.enable: ${MAIL_STARTTLS:false}
+      mail.smtp.starttls.required: ${MAIL_STARTTLS:false}
 
 ridepool:
   auth:
     jwt-secret: ZGV2LW9ubHktc2VjcmV0LWNoYW5nZS1tZS0zMi1ieXRlcy1taW5pbXVt
     otp-pepper: dev-only-pepper-change-me
+  otp:
+    from: ${MAIL_FROM:RidePool <no-reply@ridepool.local>}
+    log-codes: true             # dev only (startup refuses it elsewhere)
   platform:
     admin-token: dev-admin-token
   websocket:

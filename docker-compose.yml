@@ -23,5 +23,11 @@ services:
       interval: 5s
       retries: 10
 
+  mailpit:            # local SMTP catcher: the dev profile sends sign-in emails here
+    image: axllent/mailpit:v1.27
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # inbox UI: http://localhost:8025
+
 volumes:
   pgdata:

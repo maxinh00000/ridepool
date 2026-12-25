@@ -239,7 +239,8 @@ Every state change writes an `outbox_events` row **in the same transaction** as 
 
 ## 13. Security and safety
 
-- Email OTP: 6 digits, 10 min expiry, 5 attempts, rate-limited per email and IP; codes stored hashed.
+- Email OTP: 6 digits, 10 min expiry, 5 attempts, rate-limited per email; codes stored hashed with a server-side pepper.
+- OTP delivery (`SmtpOtpSender`): sent only after the code's transaction commits, on a bounded background pool with retry and backoff for transient SMTP errors (bad credentials fail fast). Codes never reach production logs, and startup refuses the dev-only log sender elsewhere. Recipients are masked in logs. The code is deliberately *not* put in the outbox: that table is durable and replicated, and a plaintext code there would outlive its 10-minute life. A lost email costs a resend after the 60 s cooldown.
 - JWT access tokens (15 min) + refresh tokens (rotating, stored hashed).
 - Phone numbers revealed only to members of a `LOCKED` group.
 - Women-only groups as a hard filter; report/block users; ratings.

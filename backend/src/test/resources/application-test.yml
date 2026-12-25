@@ -3,6 +3,8 @@ ridepool:
     jwt-secret: dGVzdC1vbmx5LXNlY3JldC10aGF0LWlzLWF0LWxlYXN0LTMyLWJ5dGVz
     otp-pepper: test-only-pepper-value
     otp-resend-cooldown: 0s
+  otp:
+    sender: capture         # TestInfra's CapturingOtpSender; EmailOtpIntegrationTest switches to smtp
   platform:
     admin-token: test-admin-token
   websocket:
