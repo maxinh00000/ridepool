@@ -3,7 +3,8 @@
 Multi-tenant ride-pooling SaaS for verified communities (colleges, companies, events): post a planned trip with a departure window, get grouped with people going the same way, split the fare.
 
 - **Design doc:** [docs/DESIGN.md](docs/DESIGN.md)
-- **Backend:** Spring Boot 4.2 · Java 21 · Spring Security (JWT) · Postgres 17 + PostGIS · Redis 7 · Flyway · WebSocket/STOMP
+- **Backend:** Spring Boot 4.2 · Java 21 · Spring Security (JWT) · Postgres 17 + PostGIS · Redis 7 (Streams) · Flyway · WebSocket/STOMP
+- **Frontend:** Next.js 16 · React 19 · Tailwind 4 · installable PWA ([frontend/README.md](frontend/README.md))
 
 ## Layout
 
@@ -16,12 +17,13 @@ backend/
     trip/       trip requests: entity, service, REST API
     group/      ride groups: create, suggestions, join, leave, lifecycle state machine
     chat/       group chat over REST + WebSocket (STOMP), membership-checked
-    matching/   scoring + greedy group formation (pure Java, unit-tested)
-    outbox/     transactional outbox for reliable events
-    common/     tenant context, error mapping, clock
+    matching/   scoring, greedy grouping, partitioned matching worker (Redis Streams + leases)
+    outbox/     transactional outbox + relay to Redis Streams
+    common/     tenant context, idempotency keys, error mapping, clock
   src/main/resources/
-    db/migration/   Flyway schema (V1 init, V2 auth/domains/groups)
+    db/migration/   Flyway schema (V1 init, V2 auth/domains/groups, V3 matching/deadlines/idempotency)
     db/dev/         demo tenant "demo.edu" (dev profile only)
+frontend/           Next.js PWA: sign-in, trips, groups, confirm, live chat
 docker-compose.yml  Postgres+PostGIS (host port 5433) and Redis for local development
 docs/DESIGN.md      system design
 ```
@@ -37,6 +39,12 @@ docker compose up -d
 ```powershell
 cd backend; mvn spring-boot:run
 ```
+
+```powershell
+cd frontend; npm install; npm run dev
+```
+
+Open http://localhost:3000 and sign in as `asha@demo.edu`. The dev backend prints the one-time code in its log. Sign in as `ravi@demo.edu` in a private window and post a similar trip: the matcher groups you within a second or two.
 
 Postgres runs on host port **5433** so it does not clash with a locally installed PostgreSQL on 5432.
 
@@ -103,4 +111,4 @@ cd backend; mvn test
 
 ## Roadmap
 
-See [docs/DESIGN.md §17](docs/DESIGN.md#17-milestones). Milestones 1 and 2 are done. Next: the Next.js PWA, a real email `OtpSender`, fare split with UPI links, then CI and deployment. Postgres row-level security is planned with the second tenant (week 7).
+See [docs/DESIGN.md §17](docs/DESIGN.md#17-milestones). Milestones 1 and 2 and the web app are done. Next: a real email `OtpSender`, fare split with UPI links, then CI and deployment. Postgres row-level security is planned with the second tenant (week 7).
