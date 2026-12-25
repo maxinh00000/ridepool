@@ -36,6 +36,10 @@ public class OutboxEvent {
     @Column(nullable = false, columnDefinition = "jsonb")
     private String payload;
 
+    /** Routing key for events the matching workers consume; null for everything else. */
+    @Column(name = "partition_key")
+    private String partitionKey;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -45,12 +49,18 @@ public class OutboxEvent {
     protected OutboxEvent() {}
 
     public OutboxEvent(UUID tenantId, String aggregateType, UUID aggregateId, String eventType, String payloadJson) {
+        this(tenantId, aggregateType, aggregateId, eventType, payloadJson, null);
+    }
+
+    public OutboxEvent(UUID tenantId, String aggregateType, UUID aggregateId, String eventType, String payloadJson,
+                       String partitionKey) {
         this.id = UUID.randomUUID();
         this.tenantId = tenantId;
         this.aggregateType = aggregateType;
         this.aggregateId = aggregateId;
         this.eventType = eventType;
         this.payload = payloadJson;
+        this.partitionKey = partitionKey;
         this.createdAt = Instant.now();
     }
 
@@ -64,6 +74,7 @@ public class OutboxEvent {
     public UUID getAggregateId() { return aggregateId; }
     public String getEventType() { return eventType; }
     public String getPayload() { return payload; }
+    public String getPartitionKey() { return partitionKey; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getPublishedAt() { return publishedAt; }
 }

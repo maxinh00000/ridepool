@@ -49,6 +49,12 @@ public class GroupController {
         return service.leave(groupId);
     }
 
+    /** Confirm my seat before the deadline. When everyone has confirmed, the group locks. */
+    @PostMapping("/{groupId}/confirm")
+    public GroupDetail confirm(@PathVariable UUID groupId) {
+        return service.confirm(groupId);
+    }
+
     @GetMapping("/mine")
     public List<GroupSummary> mine() {
         return service.mine();

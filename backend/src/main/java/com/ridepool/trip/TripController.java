@@ -24,7 +24,7 @@ public class TripController {
         this.service = service;
     }
 
-    // TODO(milestone 2): honour an Idempotency-Key header (docs/DESIGN.md section 8.5).
+    // Idempotency-Key is handled for every POST by common.IdempotencyFilter (docs/DESIGN.md section 8.5).
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public TripResponse create(@Valid @RequestBody CreateTripRequest request) {

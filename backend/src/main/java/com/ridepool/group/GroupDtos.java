@@ -20,16 +20,19 @@ public final class GroupDtos {
             Instant windowEnd,
             int seatsTaken,
             int capacity,
+            Instant confirmDeadline,
+            Instant departAt,
             Double matchScore) {
 
         static GroupSummary of(RideGroup g, Double score) {
             return new GroupSummary(g.getId(), g.getStatus(), g.getDestLabel(), g.getWindowStart(), g.getWindowEnd(),
-                    g.getSeatsTaken(), g.getCapacity(), score);
+                    g.getSeatsTaken(), g.getCapacity(), g.getConfirmDeadline(), g.getDepartAt(), score);
         }
     }
 
-    public record MemberView(UUID userId, String displayName, int seats, int bags, Instant joinedAt) {}
+    /** Phone is null until the group is LOCKED: contact details are shared only with confirmed co-riders. */
+    public record MemberView(UUID userId, String displayName, int seats, int bags, boolean confirmed,
+                             String phone, Instant joinedAt) {}
 
-    /** What members see. Phone numbers are added once the group is LOCKED (milestone 2). */
     public record GroupDetail(GroupSummary group, List<MemberView> members) {}
 }

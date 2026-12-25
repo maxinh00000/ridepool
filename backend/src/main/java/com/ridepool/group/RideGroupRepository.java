@@ -27,4 +27,17 @@ public interface RideGroupRepository extends JpaRepository<RideGroup, UUID> {
             UUID tenantId, Collection<GroupStatus> statuses, Instant to, Instant from);
 
     List<RideGroup> findByIdInAndTenantIdOrderByWindowStartDesc(Collection<UUID> ids, UUID tenantId);
+
+    /**
+     * The next FORMING group whose confirmation deadline has passed, locked with SKIP LOCKED so
+     * several sweeper instances (one per app node) each take a different group. Uses ix_groups_deadline.
+     */
+    @Query(value = """
+            SELECT * FROM ride_groups
+            WHERE status = 'FORMING' AND confirm_deadline <= :now
+            ORDER BY confirm_deadline
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    Optional<RideGroup> lockNextDue(Instant now);
 }

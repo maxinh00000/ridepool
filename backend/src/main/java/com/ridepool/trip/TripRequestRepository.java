@@ -20,6 +20,37 @@ public interface TripRequestRepository extends JpaRepository<TripRequest, UUID> 
     @Query("select t from TripRequest t where t.id = :id and t.tenantId = :tenantId and t.userId = :userId")
     Optional<TripRequest> findOwnForUpdate(UUID id, UUID tenantId, UUID userId);
 
+    /** System-side lock (matching worker, deadline sweeper), not scoped to a user. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select t from TripRequest t where t.id = :id")
+    Optional<TripRequest> findByIdForUpdate(UUID id);
+
+    /**
+     * Candidate partners for a trip (docs/DESIGN.md section 8.1): same tenant, still PENDING,
+     * pickup and drop within the radii (PostGIS ST_DWithin on GiST indexes), overlapping departure
+     * window (tstzrange && on a GiST index), same women-only setting.
+     *
+     * <p>FOR UPDATE SKIP LOCKED: rows another transaction is busy with are skipped instead of
+     * waited on, so the worker never blocks behind a user's join and never double-assigns a trip.
+     */
+    @Query(value = """
+            SELECT * FROM trip_requests c
+            WHERE c.tenant_id = :tenantId
+              AND c.status = 'PENDING'
+              AND c.id <> :excludeId
+              AND c.women_only = :womenOnly
+              AND ST_DWithin(c.dest_geo,   ST_SetSRID(ST_MakePoint(:destLng, :destLat), 4326)::geography, :destRadiusM)
+              AND ST_DWithin(c.origin_geo, ST_SetSRID(ST_MakePoint(:originLng, :originLat), 4326)::geography, :originRadiusM)
+              AND c.depart_window && tstzrange(CAST(:earliest AS timestamptz), CAST(:latest AS timestamptz), '[]')
+            ORDER BY c.depart_earliest, c.id
+            LIMIT 50
+            FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    List<TripRequest> lockCandidates(UUID tenantId, UUID excludeId, boolean womenOnly,
+                                     double destLat, double destLng, double destRadiusM,
+                                     double originLat, double originLng, double originRadiusM,
+                                     java.time.Instant earliest, java.time.Instant latest);
+
     List<TripRequest> findByGroupIdIn(Collection<UUID> groupIds);
 
     List<TripRequest> findByGroupId(UUID groupId);

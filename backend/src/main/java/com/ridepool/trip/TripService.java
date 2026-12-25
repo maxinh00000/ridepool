@@ -4,7 +4,6 @@ import com.ridepool.common.NotFoundException;
 import com.ridepool.common.TenantContext;
 import com.ridepool.matching.GeoPoint;
 import com.ridepool.matching.TimeWindow;
-import com.ridepool.outbox.OutboxEvent;
 import com.ridepool.outbox.OutboxRepository;
 import com.ridepool.trip.TripDtos.CreateTripRequest;
 import com.ridepool.trip.TripDtos.TripResponse;
@@ -51,8 +50,7 @@ public class TripService {
                 window, req.seats(), req.bags(), req.womenOnly());
         trips.save(trip);
 
-        outbox.save(new OutboxEvent(tenantId, "trip", trip.getId(), "trip.created",
-                "{\"tripId\":\"" + trip.getId() + "\",\"userId\":\"" + userId + "\"}"));
+        outbox.save(TripEvents.created(trip));
         return TripResponse.from(trip);
     }
 
@@ -65,11 +63,11 @@ public class TripService {
     @Transactional
     public TripResponse cancel(UUID tripId) {
         UUID tenantId = TenantContext.tenantId();
-        TripRequest trip = trips.findByIdAndTenantIdAndUserId(tripId, tenantId, TenantContext.userId())
+        // Locked: the matching worker may be assigning this trip at the same moment.
+        TripRequest trip = trips.findOwnForUpdate(tripId, tenantId, TenantContext.userId())
                 .orElseThrow(() -> new NotFoundException("Trip " + tripId + " not found"));
         trip.cancel();
-        outbox.save(new OutboxEvent(tenantId, "trip", trip.getId(), "trip.cancelled",
-                "{\"tripId\":\"" + trip.getId() + "\"}"));
+        outbox.save(TripEvents.cancelled(trip));
         return TripResponse.from(trip);
     }
 

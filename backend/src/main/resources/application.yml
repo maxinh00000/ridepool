@@ -19,6 +19,10 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+  task:
+    scheduling:
+      pool:
+        size: 4             # outbox relay, matching worker, lease manager, deadline sweeper
 
 ridepool:
   auth:
@@ -28,6 +32,22 @@ ridepool:
     admin-token: ${ADMIN_TOKEN:}        # empty disables the admin tenant API
   websocket:
     allowed-origins: ${WS_ALLOWED_ORIGINS:http://localhost:3000}
+  outbox:
+    relay-enabled: true
+    poll-interval-ms: 500
+  matching:
+    enabled: ${MATCHING_ENABLED:true}   # run the matching worker on this node
+    partitions: 8                       # fixed for the life of a deployment
+    lease-ttl: 15s
+    rebalance-interval-ms: 5000         # keep well under lease-ttl
+    poll-interval-ms: 250
+    max-deliveries: 5
+    claim-idle: 30s
+  groups:
+    confirm-window: 12h
+    min-confirm-window: 15m
+    confirm-before-depart: 1h
+    sweep-interval-ms: 5000
 
 management:
   endpoints:

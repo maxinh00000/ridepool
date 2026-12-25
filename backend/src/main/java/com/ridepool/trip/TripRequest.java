@@ -102,6 +102,13 @@ public class TripRequest {
         this.groupId = null;
     }
 
+    /** The member did not confirm in time: assume they are not travelling and take the trip out of the pool. */
+    public void expire() {
+        if (status != TripStatus.MATCHED) throw new IllegalStateException("Trip " + id + " is " + status + ", not MATCHED");
+        this.status = TripStatus.EXPIRED;
+        this.groupId = null;
+    }
+
     public GeoPoint destination() {
         return new GeoPoint(destLat, destLng);
     }

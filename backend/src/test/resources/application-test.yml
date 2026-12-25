@@ -7,6 +7,8 @@ ridepool:
     admin-token: test-admin-token
   websocket:
     allowed-origins: "*"
+  matching:
+    enabled: false          # milestone-1 tests group trips by hand; MatchingIntegrationTest turns it on
 
 management:
   health:

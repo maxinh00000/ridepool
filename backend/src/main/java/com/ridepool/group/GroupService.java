@@ -10,15 +10,19 @@ import com.ridepool.matching.TimeWindow;
 import com.ridepool.matching.TripCandidate;
 import com.ridepool.outbox.OutboxEvent;
 import com.ridepool.outbox.OutboxRepository;
+import com.ridepool.trip.TripEvents;
 import com.ridepool.trip.TripRequest;
 import com.ridepool.trip.TripRequestRepository;
 import com.ridepool.trip.TripStatus;
 import com.ridepool.user.AppUser;
 import com.ridepool.user.UserRepository;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.OptionalDouble;
 import java.util.UUID;
 import java.util.function.Function;
@@ -27,18 +31,21 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Manual grouping (milestone 1): create a group from your trip, browse compatible groups, join,
- * leave. Automatic matching workers (milestone 2) will call the same join logic.
+ * Group membership and lifecycle. Users (create / join / leave / confirm), the matching worker and
+ * the deadline sweeper all go through the same core methods, so the rules live in one place.
  *
- * <p>Concurrency (docs/DESIGN.md section 8.4): joins and leaves lock the group row first, then the
- * trip row. A consistent lock order prevents deadlocks; the group lock serialises everyone racing
- * for the same seats; UNIQUE(trip_request_id) in group_members is the final backstop.
+ * <p>Concurrency (docs/DESIGN.md section 8.4): changes to an existing group lock the group row
+ * first, then trip rows. A consistent lock order prevents deadlocks; the group lock serialises
+ * everyone racing for the same seats; UNIQUE(trip_request_id) in group_members is the final backstop.
  */
 @Service
 public class GroupService {
 
     static final int CAB_CAPACITY = 4;
     private static final EnumSet<GroupStatus> BROWSABLE = EnumSet.of(GroupStatus.OPEN, GroupStatus.FORMING);
+    private static final EnumSet<GroupStatus> CONTACTS_VISIBLE = EnumSet.of(GroupStatus.LOCKED, GroupStatus.BOOKED, GroupStatus.COMPLETED);
+    /** Actor recorded on events caused by the system rather than a user. */
+    public static final UUID SYSTEM = new UUID(0, 0);
 
     private final RideGroupRepository groups;
     private final GroupMemberRepository members;
@@ -46,16 +53,23 @@ public class GroupService {
     private final UserRepository users;
     private final OutboxRepository outbox;
     private final MatchScorer scorer;
+    private final GroupProperties props;
+    private final Clock clock;
 
     public GroupService(RideGroupRepository groups, GroupMemberRepository members, TripRequestRepository trips,
-                        UserRepository users, OutboxRepository outbox, MatchScorer scorer) {
+                        UserRepository users, OutboxRepository outbox, MatchScorer scorer, GroupProperties props,
+                        Clock clock) {
         this.groups = groups;
         this.members = members;
         this.trips = trips;
         this.users = users;
         this.outbox = outbox;
         this.scorer = scorer;
+        this.props = props;
+        this.clock = clock;
     }
+
+    // ================================================================== user operations
 
     @Transactional
     public GroupDetail createFromTrip(UUID tripId) {
@@ -63,17 +77,9 @@ public class GroupService {
         UUID userId = TenantContext.userId();
         TripRequest trip = trips.findOwnForUpdate(tripId, tenantId, userId)
                 .orElseThrow(() -> new NotFoundException("Trip " + tripId + " not found"));
-
-        RideGroup group = new RideGroup(tenantId, CAB_CAPACITY, trip.getDestLabel());
-        group.setWindow(trip.window());
-        group.setDestination(trip.destination());
-        group.addSeats(trip.getSeats());
-        groups.save(group);
-
-        trip.assignTo(group.getId());
-        members.saveAndFlush(new GroupMember(group.getId(), trip.getId(), userId));
-        event(group, "group.created", userId);
-        return detail(group);
+        if (trip.getStatus() != TripStatus.PENDING) throw new IllegalStateException("Trip is already " + trip.getStatus());
+        RideGroup group = newGroupWith(List.of(trip), userId);
+        return detail(group, userId);
     }
 
     /** Open groups my trip could join, best match first. Scoring reuses the matching engine. */
@@ -84,24 +90,9 @@ public class GroupService {
                 .orElseThrow(() -> new NotFoundException("Trip " + tripId + " not found"));
         if (trip.getStatus() != TripStatus.PENDING) return List.of();
 
-        TimeWindow w = trip.window();
-        List<RideGroup> nearby = groups
-                .findTop50ByTenantIdAndStatusInAndWindowStartLessThanEqualAndWindowEndGreaterThanEqualOrderByWindowStartAsc(
-                        tenantId, BROWSABLE, w.latest(), w.earliest());
-        if (nearby.isEmpty()) return List.of();
-
-        // One query for all members' trips of all candidate groups (no N+1).
-        Map<UUID, List<TripCandidate>> membersByGroup = trips.findByGroupIdIn(nearby.stream().map(RideGroup::getId).toList())
-                .stream().collect(Collectors.groupingBy(TripRequest::getGroupId,
-                        Collectors.mapping(TripRequest::toCandidate, Collectors.toList())));
-
         TripCandidate me = trip.toCandidate();
-        return nearby.stream()
-                .map(g -> {
-                    OptionalDouble s = scorer.scoreJoin(membersByGroup.getOrDefault(g.getId(), List.of()), me);
-                    return s.isPresent() ? GroupSummary.of(g, round(s.getAsDouble())) : null;
-                })
-                .filter(java.util.Objects::nonNull)
+        return scoreOpenGroups(trip).entrySet().stream()
+                .map(e -> GroupSummary.of(e.getKey(), round(e.getValue())))
                 .sorted(Comparator.comparing(GroupSummary::matchScore).reversed())
                 .toList();
     }
@@ -110,36 +101,18 @@ public class GroupService {
     public GroupDetail join(UUID groupId, UUID tripId) {
         UUID tenantId = TenantContext.tenantId();
         UUID userId = TenantContext.userId();
-
         RideGroup group = groups.findForUpdate(groupId, tenantId)                       // lock 1: group
                 .orElseThrow(() -> new NotFoundException("Group " + groupId + " not found"));
         TripRequest trip = trips.findOwnForUpdate(tripId, tenantId, userId)             // lock 2: trip
                 .orElseThrow(() -> new NotFoundException("Trip " + tripId + " not found"));
-
-        if (!group.getStatus().acceptsMembers()) throw new IllegalStateException("Group is " + group.getStatus());
-        if (members.isMember(groupId, userId)) throw new IllegalStateException("You are already in this group");
-        if (trip.getStatus() != TripStatus.PENDING) throw new IllegalStateException("Trip is already " + trip.getStatus());
-
-        List<TripCandidate> current = trips.findByGroupId(groupId).stream().map(TripRequest::toCandidate).toList();
-        if (scorer.scoreJoin(current, trip.toCandidate()).isEmpty()) {
-            throw new IllegalStateException("Your trip does not fit this group (time, route, seats or bags)");
-        }
-
-        group.addSeats(trip.getSeats());   // throws if full
-        group.setWindow(group.window().intersect(trip.window()).orElseThrow());
-        if (group.getStatus() == GroupStatus.OPEN) group.transitionTo(GroupStatus.FORMING);
-
-        trip.assignTo(group.getId());
-        members.saveAndFlush(new GroupMember(groupId, trip.getId(), userId));
-        event(group, "group.member_joined", userId);
-        return detail(group);
+        addLockedTrip(group, trip, userId);
+        return detail(group, userId);
     }
 
     @Transactional
     public GroupSummary leave(UUID groupId) {
         UUID tenantId = TenantContext.tenantId();
         UUID userId = TenantContext.userId();
-
         RideGroup group = groups.findForUpdate(groupId, tenantId)
                 .orElseThrow(() -> new NotFoundException("Group " + groupId + " not found"));
         GroupMember me = members.findByGroupAndUser(groupId, userId)
@@ -147,32 +120,42 @@ public class GroupService {
         if (!group.getStatus().acceptsMembers()) {
             throw new IllegalStateException("Cannot leave a " + group.getStatus() + " group here");
         }
-        TripRequest trip = trips.findOwnForUpdate(me.getTripRequestId(), tenantId, userId).orElseThrow();
-
-        members.delete(me);
-        members.flush();
-        group.removeSeats(trip.getSeats());
+        TripRequest trip = trips.findByIdForUpdate(me.getTripRequestId()).orElseThrow();
+        removeMember(group, me, trip);
+        // Deliberately no trip.released event: the user chose to leave, so the worker should not
+        // drop them straight back into a group. They can browse suggestions or rejoin manually.
         trip.release();
-
-        List<TripRequest> remaining = trips.findByGroupId(groupId).stream()
-                .filter(t -> !t.getId().equals(trip.getId())).toList();
-        if (remaining.isEmpty()) {
-            group.transitionTo(GroupStatus.CANCELLED);
-        } else {
-            // Recompute the common window from who is left: it can only grow back.
-            TimeWindow w = remaining.get(0).window();
-            for (TripRequest t : remaining.subList(1, remaining.size())) w = w.intersect(t.window()).orElseThrow();
-            group.setWindow(w);
-            if (remaining.size() == 1 && group.getStatus() == GroupStatus.FORMING) group.transitionTo(GroupStatus.OPEN);
-        }
+        afterMembershipShrank(group);
         event(group, "group.member_left", userId);
         return GroupSummary.of(group, null);
+    }
+
+    /** Confirm my seat. When everyone has confirmed, the group locks and contact details are shared. */
+    @Transactional
+    public GroupDetail confirm(UUID groupId) {
+        UUID tenantId = TenantContext.tenantId();
+        UUID userId = TenantContext.userId();
+        RideGroup group = groups.findForUpdate(groupId, tenantId)
+                .orElseThrow(() -> new NotFoundException("Group " + groupId + " not found"));
+        GroupMember me = members.findByGroupAndUser(groupId, userId)
+                .orElseThrow(() -> new NotFoundException("Group " + groupId + " not found"));
+        if (group.getStatus() != GroupStatus.FORMING) {
+            throw new IllegalStateException("Only a FORMING group can be confirmed; this one is " + group.getStatus());
+        }
+        me.confirm(clock.instant());
+        event(group, "group.member_confirmed", userId);
+
+        List<GroupMember> all = members.findByGroup(groupId);
+        if (all.size() >= 2 && all.stream().allMatch(GroupMember::isConfirmed)) {
+            lock(group);
+        }
+        return detail(group, userId);
     }
 
     @Transactional(readOnly = true)
     public GroupDetail get(UUID groupId) {
         RideGroup group = requireMemberGroup(groupId);
-        return detail(group);
+        return detail(group, TenantContext.userId());
     }
 
     @Transactional(readOnly = true)
@@ -197,18 +180,186 @@ public class GroupService {
         return group;
     }
 
-    private GroupDetail detail(RideGroup group) {
+    // ================================================================== core (also used by the worker and sweeper)
+
+    /** Open groups the trip fits, with their join score. */
+    public Map<RideGroup, Double> scoreOpenGroups(TripRequest trip) {
+        TimeWindow w = trip.window();
+        List<RideGroup> nearby = groups
+                .findTop50ByTenantIdAndStatusInAndWindowStartLessThanEqualAndWindowEndGreaterThanEqualOrderByWindowStartAsc(
+                        trip.getTenantId(), BROWSABLE, w.latest(), w.earliest());
+        if (nearby.isEmpty()) return Map.of();
+
+        // One query for all members' trips of all candidate groups (no N+1).
+        Map<UUID, List<TripCandidate>> membersByGroup = trips.findByGroupIdIn(nearby.stream().map(RideGroup::getId).toList())
+                .stream().collect(Collectors.groupingBy(TripRequest::getGroupId,
+                        Collectors.mapping(TripRequest::toCandidate, Collectors.toList())));
+
+        TripCandidate me = trip.toCandidate();
+        Map<RideGroup, Double> scored = new java.util.LinkedHashMap<>();
+        for (RideGroup g : nearby) {
+            List<TripCandidate> current = membersByGroup.getOrDefault(g.getId(), List.of());
+            if (current.stream().anyMatch(c -> c.id().equals(me.id()))) continue;
+            OptionalDouble s = scorer.scoreJoin(current, me);
+            if (s.isPresent()) scored.put(g, s.getAsDouble());
+        }
+        return scored;
+    }
+
+    /** Creates a group from trips the caller has already locked, all PENDING and mutually compatible. */
+    public RideGroup newGroupWith(List<TripRequest> lockedTrips, UUID actor) {
+        TripRequest first = lockedTrips.get(0);
+        RideGroup group = new RideGroup(first.getTenantId(), CAB_CAPACITY, first.getDestLabel());
+        TimeWindow window = first.window();
+        for (TripRequest t : lockedTrips.subList(1, lockedTrips.size())) {
+            window = window.intersect(t.window())
+                    .orElseThrow(() -> new IllegalStateException("Trips have no common departure window"));
+        }
+        group.setWindow(window);
+        group.setDestination(first.destination());
+        lockedTrips.forEach(t -> group.addSeats(t.getSeats()));
+        if (lockedTrips.size() >= 2) {
+            group.transitionTo(GroupStatus.FORMING);
+            group.setConfirmDeadline(deadlineFor(group));
+        }
+        groups.save(group);
+
+        for (TripRequest t : lockedTrips) {
+            t.assignTo(group.getId());
+            members.save(new GroupMember(group.getId(), t.getId(), t.getUserId()));
+        }
+        members.flush();   // surface a UNIQUE(trip_request_id) violation now, inside this transaction
+        event(group, "group.created", actor);
+        return group;
+    }
+
+    /** Adds a locked trip to a locked group, enforcing every membership rule. */
+    public void addLockedTrip(RideGroup group, TripRequest trip, UUID actor) {
+        if (!group.getStatus().acceptsMembers()) throw new IllegalStateException("Group is " + group.getStatus());
+        if (members.isMember(group.getId(), trip.getUserId())) throw new IllegalStateException("You are already in this group");
+        if (trip.getStatus() != TripStatus.PENDING) throw new IllegalStateException("Trip is already " + trip.getStatus());
+
+        List<TripCandidate> current = trips.findByGroupId(group.getId()).stream().map(TripRequest::toCandidate).toList();
+        if (scorer.scoreJoin(current, trip.toCandidate()).isEmpty()) {
+            throw new IllegalStateException("Your trip does not fit this group (time, route, seats or bags)");
+        }
+
+        group.addSeats(trip.getSeats());   // throws if full
+        group.setWindow(group.window().intersect(trip.window()).orElseThrow());
+        Instant minDeadline = clock.instant().plus(props.minConfirmWindow());
+        if (group.getStatus() == GroupStatus.OPEN) {
+            group.transitionTo(GroupStatus.FORMING);
+            group.setConfirmDeadline(deadlineFor(group));
+        } else if (group.getConfirmDeadline() == null || group.getConfirmDeadline().isBefore(minDeadline)) {
+            group.setConfirmDeadline(minDeadline);   // a late joiner still gets time to confirm
+        }
+
+        trip.assignTo(group.getId());
+        members.saveAndFlush(new GroupMember(group.getId(), trip.getId(), trip.getUserId()));
+        event(group, "group.member_joined", actor);
+    }
+
+    /**
+     * Called by the sweeper on a locked FORMING group whose deadline has passed.
+     * Members who did not confirm are assumed not to be travelling: their trips EXPIRE.
+     * With 2+ confirmed members the group LOCKS; otherwise it EXPIRES and the confirmed member
+     * (if any) goes back to the matching pool.
+     */
+    public void processDeadline(RideGroup group) {
+        List<GroupMember> all = members.findByGroup(group.getId());
+        Map<UUID, TripRequest> tripById = trips.findByGroupId(group.getId()).stream()
+                .collect(Collectors.toMap(TripRequest::getId, Function.identity()));
+        List<GroupMember> confirmed = all.stream().filter(GroupMember::isConfirmed).toList();
+
+        for (GroupMember m : all) {
+            if (m.isConfirmed()) continue;
+            TripRequest t = lockTrip(tripById.get(m.getTripRequestId()));
+            removeMember(group, m, t);
+            t.expire();
+            outbox.save(TripEvents.expired(t));
+        }
+
+        if (confirmed.size() >= 2) {
+            List<TripRequest> staying = confirmed.stream().map(m -> tripById.get(m.getTripRequestId())).toList();
+            group.setWindow(commonWindow(staying));
+            lock(group);
+        } else {
+            for (GroupMember m : confirmed) {
+                TripRequest t = lockTrip(tripById.get(m.getTripRequestId()));
+                removeMember(group, m, t);
+                t.release();
+                outbox.save(TripEvents.released(t));   // back to the matching pool
+            }
+            group.setConfirmDeadline(null);
+            group.transitionTo(GroupStatus.EXPIRED);
+            event(group, "group.expired", SYSTEM);
+        }
+    }
+
+    // ================================================================== helpers
+
+    private void lock(RideGroup group) {
+        group.transitionTo(GroupStatus.LOCKED);
+        group.setDepartAt(group.getWindowStart());
+        group.setConfirmDeadline(null);
+        event(group, "group.locked", SYSTEM);
+    }
+
+    private TripRequest lockTrip(TripRequest t) {
+        return trips.findByIdForUpdate(t.getId()).orElseThrow();
+    }
+
+    private void removeMember(RideGroup group, GroupMember m, TripRequest trip) {
+        members.delete(m);
+        members.flush();
+        group.removeSeats(trip.getSeats());
+    }
+
+    private void afterMembershipShrank(RideGroup group) {
+        List<TripRequest> remaining = trips.findByGroupId(group.getId()).stream()
+                .filter(t -> t.getStatus() == TripStatus.MATCHED).toList();
+        if (remaining.isEmpty()) {
+            group.setConfirmDeadline(null);
+            group.transitionTo(GroupStatus.CANCELLED);
+            return;
+        }
+        group.setWindow(commonWindow(remaining));   // it can only grow back
+        if (remaining.size() == 1 && group.getStatus() == GroupStatus.FORMING) {
+            group.setConfirmDeadline(null);
+            group.transitionTo(GroupStatus.OPEN);
+        }
+    }
+
+    private static TimeWindow commonWindow(List<TripRequest> ts) {
+        TimeWindow w = ts.get(0).window();
+        for (TripRequest t : ts.subList(1, ts.size())) w = w.intersect(t.window()).orElseThrow();
+        return w;
+    }
+
+    /** min(now + confirmWindow, windowStart - confirmBeforeDepart), but never less than minConfirmWindow away. */
+    Instant deadlineFor(RideGroup group) {
+        Instant now = clock.instant();
+        Instant byWindow = now.plus(props.confirmWindow());
+        Instant beforeDepart = group.getWindowStart().minus(props.confirmBeforeDepart());
+        Instant deadline = byWindow.isBefore(beforeDepart) ? byWindow : beforeDepart;
+        Instant floor = now.plus(props.minConfirmWindow());
+        return deadline.isBefore(floor) ? floor : deadline;
+    }
+
+    private GroupDetail detail(RideGroup group, UUID viewer) {
         List<GroupMember> ms = members.findByGroup(group.getId());
         Map<UUID, AppUser> byId = users.findByIdIn(ms.stream().map(GroupMember::getUserId).toList()).stream()
                 .collect(Collectors.toMap(AppUser::getId, Function.identity()));
         Map<UUID, TripRequest> tripsById = trips.findByGroupId(group.getId()).stream()
                 .collect(Collectors.toMap(TripRequest::getId, Function.identity()));
+        boolean showContacts = CONTACTS_VISIBLE.contains(group.getStatus());
         List<MemberView> views = ms.stream().map(m -> {
             TripRequest t = tripsById.get(m.getTripRequestId());
             AppUser u = byId.get(m.getUserId());
             return new MemberView(m.getUserId(), u == null ? "Member" : u.getDisplayName(),
-                    t == null ? 0 : t.getSeats(), t == null ? 0 : t.getBags(), m.getJoinedAt());
-        }).toList();
+                    t == null ? 0 : t.getSeats(), t == null ? 0 : t.getBags(), m.isConfirmed(),
+                    showContacts && u != null ? u.getPhone() : null, m.getJoinedAt());
+        }).filter(Objects::nonNull).toList();
         return new GroupDetail(GroupSummary.of(group, null), views);
     }
 

@@ -28,6 +28,10 @@ public final class TenantContext {
         return require().userId();
     }
 
+    public static boolean isSet() {
+        return CURRENT.get() != null;
+    }
+
     public static void clear() {
         CURRENT.remove();
     }

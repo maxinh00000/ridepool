@@ -42,6 +42,14 @@ public class GroupMember {
         this.joinedAt = Instant.now();
     }
 
+    public void confirm(Instant now) {
+        if (confirmedAt == null) confirmedAt = now;
+    }
+
+    public boolean isConfirmed() {
+        return confirmedAt != null;
+    }
+
     public Key getId() { return id; }
     public UUID getGroupId() { return id.groupId(); }
     public UUID getTripRequestId() { return id.tripRequestId(); }

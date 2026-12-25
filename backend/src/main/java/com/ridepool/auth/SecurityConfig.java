@@ -4,7 +4,6 @@ import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import java.util.Base64;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -24,7 +23,6 @@ import org.springframework.security.web.SecurityFilterChain;
  * CSRF protection is off because there are no cookies or sessions to ride on.
  */
 @Configuration
-@EnableConfigurationProperties(AuthProperties.class)
 public class SecurityConfig {
 
     @Bean

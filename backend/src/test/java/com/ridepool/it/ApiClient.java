@@ -10,7 +10,7 @@ import org.springframework.web.client.RestClient;
 /** Thin test HTTP client that never throws on 4xx/5xx, so tests can assert on status codes. */
 final class ApiClient {
 
-    record Resp(int status, Object body) {
+    record Resp(int status, Object body, org.springframework.http.HttpHeaders headers) {
         @SuppressWarnings("unchecked")
         Map<String, Object> map() { return (Map<String, Object>) body; }
 
@@ -38,14 +38,24 @@ final class ApiClient {
         return call(HttpMethod.POST, path, null, body, adminToken);
     }
 
+    Resp postIdempotent(String path, String token, Object body, String idempotencyKey) {
+        return call(HttpMethod.POST, path, token, body, null, Map.of("Idempotency-Key", idempotencyKey));
+    }
+
     private Resp call(HttpMethod method, String path, String token, Object body, String adminToken) {
+        return call(method, path, token, body, adminToken, Map.of());
+    }
+
+    private Resp call(HttpMethod method, String path, String token, Object body, String adminToken,
+                      Map<String, String> headers) {
         RestClient.RequestBodySpec spec = http.method(method).uri(path).accept(MediaType.APPLICATION_JSON, MediaType.APPLICATION_PROBLEM_JSON);
         if (token != null) spec.header("Authorization", "Bearer " + token);
         if (adminToken != null) spec.header("X-Admin-Token", adminToken);
+        headers.forEach(spec::header);
         if (body != null) spec.contentType(MediaType.APPLICATION_JSON).body(body);
         ResponseEntity<Object> res = spec.retrieve()
                 .onStatus(s -> true, (req, r) -> { })
                 .toEntity(Object.class);
-        return new Resp(res.getStatusCode().value(), res.getBody());
+        return new Resp(res.getStatusCode().value(), res.getBody(), res.getHeaders());
     }
 }

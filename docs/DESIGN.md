@@ -2,7 +2,7 @@
 
 > Working name. A multi-tenant SaaS that lets verified members of a community (a college, a company, an event) pool pre-planned rides: post a trip with a time window, get grouped with people going the same way, and split the fare.
 
-Status: v0.2, milestone 1 implemented · Owner: you · Last updated: 2026-12-25
+Status: v0.3, milestones 1–2 implemented · Owner: you · Last updated: 2026-12-25
 
 ---
 
@@ -182,8 +182,20 @@ Two workers could pick the same pending request at the same time. Defence in dep
 3. **Optimistic locking** on `ride_groups.version` when adding members.
 4. **Database constraint.** `UNIQUE (trip_request_id)` on `group_members` makes a double assignment impossible even if the code is wrong.
 
+**How partitions are owned (implemented: `PartitionLeaseManager`, `MatchingWorker`).** P = 8 streams `rp:match:{p}`. Each node heartbeats into a Redis sorted set `rp:nodes`; its fair share is `ceil(P / live nodes)`. It holds a partition through a lease key `rp:lease:{p}` (SET NX with a 15 s TTL, renewed every 5 s by a compare-and-set Lua script). A node above its share releases leases; a node below it acquires free ones, so adding a node rebalances and a dead node's partitions are picked up when its leases expire. If Redis is unreachable a node drops every lease, because it can no longer prove it owns them.
+
+**Delivery.** One Redis consumer group per stream. A message is acknowledged only after the matching transaction commits. A crashed node's unacknowledged messages are taken over with XCLAIM after 30 s idle. A message that fails 5 times goes to `rp:match:dlq`. Matching is idempotent: it re-reads the trip and does nothing unless it is still `PENDING`, so a duplicate delivery is harmless.
+
+**Lock order.** Always group row, then trip rows. The worker therefore reads the trip without a lock first, locks the best-scoring group, then the trip. It tries only the best group: locking a second group while holding a trip lock would break the order. If no group fits, it locks nearby pending trips with SKIP LOCKED and runs the greedy grouper on them plus the new trip.
+
+**Chaos test** (`MatchingIntegrationTest`): a fake node takes all leases, reads four trip events and dies without acknowledging. The surviving node takes over the partitions, claims the stranded messages and puts the four trips into exactly one cab. A duplicate delivery afterwards changes nothing, and invariant queries check that seat counts and memberships agree.
+
 ### 8.5 Idempotency
-`POST /trips`, `POST /groups/{id}/join`, `/confirm`, `/leave` accept an `Idempotency-Key` header. The key and the response are stored for 24 h; a retry returns the original response instead of acting twice.
+Every authenticated `POST` under `/api/v1` accepts an `Idempotency-Key` header (`IdempotencyFilter`). The key and the response are stored for 24 h, scoped to (tenant, user); a retry returns the original response with `Idempotent-Replayed: true` instead of acting twice.
+
+- The key is claimed with `INSERT ... ON CONFLICT DO NOTHING` *before* the request runs, so two concurrent requests with one key cannot both run: the second gets 409 while the first is in progress.
+- The stored request hash (method, path, body) detects a key reused for a different request: 422.
+- 5xx responses are not stored and the key is freed, so a retry after a server error runs again.
 
 ## 9. Group lifecycle
 
@@ -196,12 +208,15 @@ Two workers could pick the same pending request at the same time. Defence in dep
 ```
 
 - Transitions are enforced in one place (`GroupStatus.canTransitionTo`) and persisted with optimistic locking.
-- Timeouts (confirm deadline) are scheduled as delayed jobs (Redis sorted set keyed by due time, polled by a scheduler). The job is idempotent: it re-reads the group and does nothing if the state already moved on.
-- When a member is released, their trip request goes back to `PENDING` and is re-published to matching.
+- A group becomes `FORMING` as soon as it has two members. Its confirm deadline is `min(now + 12 h, window start − 1 h)`, never less than 15 min away; a late joiner extends it to at least 15 min.
+- `POST /groups/{id}/confirm`: when every member has confirmed, the group `LOCKS` at once. Phone numbers are shown only to members of a `LOCKED` (or later) group.
+- **Deadlines (implemented: `GroupDeadlineSweeper`).** The design first proposed a Redis sorted set of due times. The implementation keeps Postgres as the only source of truth instead: a partial index on `confirm_deadline WHERE status = 'FORMING'` and a sweeper that locks the next overdue group with `FOR UPDATE SKIP LOCKED`, processes it in its own transaction and repeats. This is safe with any number of nodes, and a crash loses nothing: the group stays overdue until the next sweep. There is no second store to keep in sync, which costs one indexed query every 5 s.
+- At the deadline, members who did not confirm are assumed not to be travelling and their trips become `EXPIRED`. With two or more confirmed members the group locks. Otherwise it expires, and the confirmed member's trip goes back to `PENDING` with a `trip.released` event, so the matcher tries again.
+- A user who leaves goes back to `PENDING` without a `trip.released` event: they chose to leave, so the matcher should not drop them straight back into a group.
 
 ## 10. Reliable notifications: transactional outbox
 
-Every state change writes an `outbox_events` row **in the same transaction** as the change. A relay polls unpublished rows, sends them to the notification channel (email / web push / WhatsApp later) and marks them published.
+Every state change writes an `outbox_events` row **in the same transaction** as the change. A relay (`OutboxRelay`) locks the oldest unpublished rows with `FOR UPDATE SKIP LOCKED` (so several nodes can relay at once), XADDs them to Redis Streams and marks them published in the same transaction. Trip events (`trip.created`, `trip.released`) carry a `partition_key` column and go to their matching partition; every event also goes to the capped stream `rp:events` for notification consumers (email / web push / WhatsApp later).
 
 - Crash before commit → neither change nor event exists.
 - Crash after commit, before send → relay resends on restart.
@@ -257,10 +272,10 @@ Every state change writes an `outbox_events` row **in the same transaction** as 
 | Week | Deliverable |
 |---|---|
 | 1–2 | ✅ OTP sign-in + JWT, tenants, post/cancel trips, manual browse & join, chat (single node) |
-| 3–4 | Matching workers on Redis Streams, PostGIS search, state machine + deadlines, outbox |
+| 3–4 | ✅ Matching workers on Redis Streams (leases, XCLAIM, DLQ), PostGIS search, confirmations + deadlines, outbox relay, idempotency keys, chaos test |
 | 5 | Fare split, UPI links, deep links to Uber/Ola, safety features |
 | 6 | **Pilot at IIIT-B before the next long weekend / semester break** |
-| 7 | Second tenant, RLS, rate limits, k6 load tests, Grafana dashboards |
+| 7 | Second tenant, **Postgres RLS** (needs a bypass path for the cross-tenant workers), rate limits, k6 load tests, Grafana dashboards |
 | 8 | Write-up: design doc final, case study with real numbers, demo video |
 
 ## 18. Open questions
