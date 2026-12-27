@@ -132,7 +132,7 @@ public class FareService {
         FareShare share = shares.findById(new FareShare.Key(groupId, userId))
                 .orElseThrow(() -> new NotFoundException("No share for that rider"));
         share.markPaid(me, clock.instant());
-        event(group, "fare.paid", me);
+        event(group, "fare.paid", me, userId);
         return view(group, me);
     }
 
@@ -147,7 +147,7 @@ public class FareService {
         FareShare share = shares.findById(new FareShare.Key(groupId, userId))
                 .orElseThrow(() -> new NotFoundException("No share for that rider"));
         share.markUnpaid();
-        event(group, "fare.unpaid", me);
+        event(group, "fare.unpaid", me, userId);
         return view(group, me);
     }
 
@@ -237,7 +237,13 @@ public class FareService {
     }
 
     private void event(RideGroup g, String type, UUID actor) {
+        event(g, type, actor, null);
+    }
+
+    /** {@code userId}: whose share the event is about. */
+    private void event(RideGroup g, String type, UUID actor, UUID userId) {
+        String share = userId == null ? "" : ",\"userId\":\"" + userId + "\"";
         outbox.save(new OutboxEvent(g.getTenantId(), "group", g.getId(), type,
-                "{\"groupId\":\"" + g.getId() + "\",\"actor\":\"" + actor + "\"}"));
+                "{\"groupId\":\"" + g.getId() + "\",\"actor\":\"" + actor + "\"" + share + "}"));
     }
 }

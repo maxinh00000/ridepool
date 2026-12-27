@@ -7,6 +7,8 @@ export type User = {
   displayName: string;
   phone: string | null;
   upiId: string | null;
+  /** Match, confirmation and fare emails. Sign-in codes are always sent. */
+  emailNotifications: boolean;
 };
 
 export type SignInResponse = { accessToken: string; expiresIn: number; refreshToken: string; user: User };

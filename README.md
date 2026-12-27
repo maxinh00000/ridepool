@@ -78,7 +78,7 @@ curl.exe -X POST http://localhost:8080/api/v1/auth/otp/verify -H "Content-Type: 
 | POST | `/api/v1/auth/otp/verify` | Code → access token (15 min) + refresh token (30 days) |
 | POST | `/api/v1/auth/refresh` | Rotate the refresh token; reuse of an old one revokes all sessions |
 | POST | `/api/v1/auth/logout` | Revoke a refresh token |
-| GET · PATCH | `/api/v1/me` | My profile / update name, phone, UPI ID (empty string clears) |
+| GET · PATCH | `/api/v1/me` | My profile / update name, phone, UPI ID (empty string clears), `emailNotifications` on/off |
 | GET | `/api/v1/tenants/current` | Current tenant and its domains |
 | POST | `/api/v1/admin/tenants` | Create a tenant (needs `X-Admin-Token`) |
 | POST | `/api/v1/trips` · GET `/api/v1/trips/mine` · POST `/api/v1/trips/{id}/cancel` | Trips |
@@ -104,9 +104,11 @@ Trips are also matched automatically: a new trip joins the best open group it fi
 | `DB_URL`, `DB_USER`, `DB_PASSWORD`, `REDIS_HOST` | Infrastructure |
 | `WS_ALLOWED_ORIGINS` | Allowed WebSocket origins (the prod compose file sets `https://$DOMAIN`) |
 | `MATCHING_ENABLED` | Run the matching worker on this node (default `true`); nodes share the 8 partitions through Redis leases |
-| `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD` | SMTP server for sign-in codes (required outside dev; startup fails without it) |
+| `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD` | SMTP server for sign-in codes and notifications (required outside dev; startup fails without it) |
 | `MAIL_FROM` | Sender, e.g. `RidePool <no-reply@yourdomain>` |
 | `MAIL_STARTTLS`, `MAIL_AUTH` | Default `true`; set `false` only for a local catcher like Mailpit |
+| `APP_URL` | Public web address used in email links (the prod compose file sets `https://$DOMAIN`) |
+| `NOTIFICATIONS_ENABLED` | Send match, confirmation and fare emails (default `true`) |
 
 ### Email
 
@@ -120,7 +122,9 @@ Sign-in codes are sent over plain SMTP, so any provider works. Free tiers that c
 
 For good delivery to college inboxes, send from a domain you control with SPF and DKIM set up (the provider walks you through it). Use Gmail only for testing, since mail from a personal address looks like spam at scale.
 
-Sending happens on a small background pool after the code is saved. The sign-in request returns at once, transient SMTP failures are retried with backoff, and logs show only masked addresses (`a***@demo.edu`), never codes. Printing codes to the log (`ridepool.otp.log-codes`, or the `log` sender) is refused outside the dev profile.
+**Notifications.** The same SMTP server also sends ride emails: you're matched (confirm by…), someone joined or left, the group is confirmed, your fare share, payments, and a missed deadline. They go through a database-backed queue with retries, so an SMTP outage delays them but loses none; see [DESIGN §10.2](docs/DESIGN.md#102-email-notifications). In dev they land in Mailpit at http://localhost:8025 like sign-in codes.
+
+Sign-in codes are sent on a small background pool after the code is saved. The sign-in request returns at once, transient SMTP failures are retried with backoff, and logs show only masked addresses (`a***@demo.edu`), never codes. Printing codes to the log (`ridepool.otp.log-codes`, or the `log` sender) is refused outside the dev profile.
 
 ## Tests
 
@@ -130,6 +134,7 @@ cd backend; mvn test
 
 - **Unit tests:** matching engine, group state machine, trip validation, fare split math (shares always add up to the total, over 2,000 random fares) and the UPI link builder (no database).
 - **`FareIntegrationTest`**: profile validation, recording the fare, the seat-weighted split, the exact `upi://pay` link, who may mark what (403), the fare frozen once someone has paid (409), undo, correction, settling, and outsiders getting 404.
+- **`NotificationIntegrationTest`** (PostGIS + Redis): a whole ride narrated by email exactly once per person (matched, confirmed, booked with the right share, paid), opting out, **a redelivered event sends nothing twice**, a flaky SMTP server (the send is retried after the backoff), the missed-deadline emails to both sides, and user-typed place names escaped in HTML. `NotificationTemplatesTest` covers time zones, rupee formatting and header-injection attempts.
 - **`EmailOtpIntegrationTest`**: the app emails the code over SMTP to a Mailpit container; the test reads the email through Mailpit's API, signs in with the code, and checks the request did not wait for SMTP.
 - **Integration tests** (`MilestoneOneIntegrationTest`, needs Docker): start a real PostGIS container with Testcontainers and cover sign-in, OTP brute-force limits, refresh-token reuse detection, tenant isolation, group create/join/leave, **6 users racing for the last seat (exactly one wins)**, and chat over REST and WebSocket.
 - **`MatchingIntegrationTest`** (PostGIS + Redis containers): automatic grouping and joining, no grouping across destinations, confirm → lock → phones shared, deadline handling (drop the unconfirmed, lock or expire, rematch the confirmed), idempotent replay and 422 on a reused key, and a **chaos drill: a worker dies holding unacknowledged trip events; the survivor takes over and matches every trip exactly once**.
@@ -147,4 +152,4 @@ docker build -t ridepool-frontend frontend
 
 ## Roadmap
 
-See [docs/DESIGN.md §17](docs/DESIGN.md#17-milestones). Milestones 1 and 2, the web app, email sign-in, the fare split with UPI links, CI and the deployment pipeline are done. Next: run it on a server and pilot it. Postgres row-level security is planned with the second tenant (week 7).
+See [docs/DESIGN.md §17](docs/DESIGN.md#17-milestones). Milestones 1 and 2, the web app, email sign-in, the fare split with UPI links, email notifications, CI and the deployment pipeline are done. Next: run it on a server and pilot it. Postgres row-level security is planned with the second tenant (week 7).

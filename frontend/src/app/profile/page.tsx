@@ -21,7 +21,7 @@ function ProfileFormFor() {
   const [saved, setSaved] = useState(false);
   return (
     <>
-      <ProfileForm key={`${user?.displayName}|${user?.phone}|${user?.upiId}`} onSaving={() => setSaved(false)} onSaved={() => setSaved(true)} />
+      <ProfileForm key={`${user?.displayName}|${user?.phone}|${user?.upiId}|${user?.emailNotifications}`} onSaving={() => setSaved(false)} onSaved={() => setSaved(true)} />
       {saved && <p className="rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800">Profile saved.</p>}
     </>
   );
@@ -32,6 +32,7 @@ function ProfileForm({ onSaving, onSaved }: { onSaving: () => void; onSaved: () 
   const [name, setName] = useState(user?.displayName ?? "");
   const [phone, setPhone] = useState(user?.phone ?? "");
   const [upiId, setUpiId] = useState(user?.upiId ?? "");
+  const [emails, setEmails] = useState(user?.emailNotifications ?? true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,7 +42,7 @@ function ProfileForm({ onSaving, onSaved }: { onSaving: () => void; onSaved: () 
     setError(null);
     onSaving();
     try {
-      const updated = await api<User>("/me", { method: "PATCH", body: { displayName: name, phone, upiId } });
+      const updated = await api<User>("/me", { method: "PATCH", body: { displayName: name, phone, upiId, emailNotifications: emails } });
       onSaved();
       updateUser(updated);
     } catch (err) {
@@ -97,6 +98,23 @@ function ProfileForm({ onSaving, onSaved }: { onSaving: () => void; onSaved: () 
           Needed only if you book the cab: co-riders use it to pay you back. RidePool never holds money.
         </p>
       </div>
+
+      <label className="flex items-start gap-3" htmlFor="emails">
+        <input
+          id="emails"
+          type="checkbox"
+          className="mt-0.5 h-4 w-4 accent-brand"
+          checked={emails}
+          onChange={(e) => setEmails(e.target.checked)}
+        />
+        <span className="flex flex-col gap-0.5">
+          <span className="text-sm font-medium">Email me about my rides</span>
+          <span className="text-xs text-slate-500">
+            When you&apos;re matched, when your group is confirmed, and when someone books the cab or pays you back.
+            Sign-in codes are always sent.
+          </span>
+        </span>
+      </label>
 
       <ErrorNote message={error} />
       <button className="btn-primary" disabled={busy}>

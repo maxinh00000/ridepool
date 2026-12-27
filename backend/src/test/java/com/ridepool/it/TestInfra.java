@@ -1,8 +1,12 @@
 package com.ridepool.it;
 
 import com.ridepool.auth.OtpSender;
+import com.ridepool.notify.EmailGateway;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -11,7 +15,7 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
-/** Real PostGIS in Docker + an OTP sender that remembers codes so tests can sign in. */
+/** Real PostGIS and Redis in Docker, plus an OTP sender and an email gateway that remember what they sent. */
 @TestConfiguration(proxyBeanMethods = false)
 public class TestInfra {
 
@@ -43,6 +47,34 @@ public class TestInfra {
 
         public String codeFor(String email) {
             return lastCode.get(email);
+        }
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "ridepool.notifications.sender", havingValue = "capture")
+    CapturingEmailGateway capturingEmailGateway() {
+        return new CapturingEmailGateway();
+    }
+
+    /** Records notification emails; can be told to fail the next N sends, like a flaky SMTP server. */
+    public static class CapturingEmailGateway implements EmailGateway {
+        private final List<OutgoingEmail> sent = new CopyOnWriteArrayList<>();
+        private final AtomicInteger failNext = new AtomicInteger();
+
+        @Override
+        public void send(OutgoingEmail email) {
+            if (failNext.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                throw new IllegalStateException("421 Service not available (simulated)");
+            }
+            sent.add(email);
+        }
+
+        public List<OutgoingEmail> to(String address) {
+            return sent.stream().filter(e -> e.to().equals(address)).toList();
+        }
+
+        public void failNext(int n) {
+            failNext.set(n);
         }
     }
 }

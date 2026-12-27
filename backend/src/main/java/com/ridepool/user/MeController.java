@@ -23,7 +23,8 @@ public class MeController {
     static final Pattern PHONE = Pattern.compile("^(\\+91[ -]?)?[6-9][0-9]{4}[ -]?[0-9]{5}$");
 
     /** Fields left out (null) are unchanged; an empty string clears phone or UPI ID. */
-    public record UpdateProfile(@Size(max = 60) String displayName, @Size(max = 20) String phone, @Size(max = 320) String upiId) {}
+    public record UpdateProfile(@Size(max = 60) String displayName, @Size(max = 20) String phone, @Size(max = 320) String upiId,
+                                Boolean emailNotifications) {}
 
     private final UserRepository users;
 
@@ -59,6 +60,9 @@ public class MeController {
                 throw new IllegalArgumentException("Enter a UPI ID like yourname@okaxis or 9800000001@ybl");
             }
             me.setUpiId(upi.isEmpty() ? null : upi);
+        }
+        if (req.emailNotifications() != null) {
+            me.setEmailNotifications(req.emailNotifications());
         }
         return UserView.of(me);
     }

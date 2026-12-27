@@ -126,7 +126,7 @@ public class GroupService {
         // drop them straight back into a group. They can browse suggestions or rejoin manually.
         trip.release();
         afterMembershipShrank(group);
-        event(group, "group.member_left", userId);
+        event(group, "group.member_left", userId, userId);
         return GroupSummary.of(group, null);
     }
 
@@ -256,7 +256,7 @@ public class GroupService {
 
         trip.assignTo(group.getId());
         members.saveAndFlush(new GroupMember(group.getId(), trip.getId(), trip.getUserId()));
-        event(group, "group.member_joined", actor);
+        event(group, "group.member_joined", actor, trip.getUserId());
     }
 
     /**
@@ -364,8 +364,14 @@ public class GroupService {
     }
 
     private void event(RideGroup g, String type, UUID actor) {
+        event(g, type, actor, null);
+    }
+
+    /** {@code userId}: the member the event is about (who joined or left), when that is not obvious from the actor. */
+    private void event(RideGroup g, String type, UUID actor, UUID userId) {
+        String member = userId == null ? "" : ",\"userId\":\"" + userId + "\"";
         outbox.save(new OutboxEvent(g.getTenantId(), "group", g.getId(), type,
-                "{\"groupId\":\"" + g.getId() + "\",\"actor\":\"" + actor + "\",\"status\":\"" + g.getStatus() + "\"}"));
+                "{\"groupId\":\"" + g.getId() + "\",\"actor\":\"" + actor + "\",\"status\":\"" + g.getStatus() + "\"" + member + "}"));
     }
 
     private static double round(double v) {

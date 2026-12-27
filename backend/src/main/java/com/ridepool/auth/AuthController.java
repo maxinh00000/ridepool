@@ -21,9 +21,11 @@ public class AuthController {
     public record OtpRequest(@NotBlank String email) {}
     public record OtpVerifyRequest(@NotBlank String email, @NotBlank String code, @Size(max = 60) String displayName) {}
     public record RefreshRequest(@NotBlank String refreshToken) {}
-    public record UserView(UUID id, UUID tenantId, String email, String displayName, String phone, String upiId) {
+    public record UserView(UUID id, UUID tenantId, String email, String displayName, String phone, String upiId,
+                           boolean emailNotifications) {
         public static UserView of(AppUser u) {
-            return new UserView(u.getId(), u.getTenantId(), u.getEmail(), u.getDisplayName(), u.getPhone(), u.getUpiId());
+            return new UserView(u.getId(), u.getTenantId(), u.getEmail(), u.getDisplayName(), u.getPhone(), u.getUpiId(),
+                    u.isEmailNotifications());
         }
     }
     public record SignInResponse(String accessToken, long expiresIn, String refreshToken, UserView user) {}

@@ -124,7 +124,7 @@ public class SmtpOtpSender implements OtpSender, DisposableBean {
     }
 
     /** "asha@demo.edu" -> "a***@demo.edu": enough to debug delivery, not a list of users. */
-    static String mask(String email) {
+    public static String mask(String email) {
         int at = email.indexOf('@');
         if (at <= 0) return "***";
         return email.charAt(0) + "***" + email.substring(at);

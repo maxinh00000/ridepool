@@ -32,6 +32,10 @@ public class AppUser {
     @Column(name = "upi_id")
     private String upiId;
 
+    /** Matches, confirmations and fare updates by email. Sign-in codes are always sent. */
+    @Column(name = "email_notifications", nullable = false)
+    private boolean emailNotifications = true;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -53,8 +57,10 @@ public class AppUser {
     public String getPhone() { return phone; }
     public String getUpiId() { return upiId; }
     public Instant getCreatedAt() { return createdAt; }
+    public boolean isEmailNotifications() { return emailNotifications; }
 
     public void setDisplayName(String displayName) { this.displayName = displayName; }
     public void setPhone(String phone) { this.phone = phone; }
     public void setUpiId(String upiId) { this.upiId = upiId; }
+    public void setEmailNotifications(boolean on) { this.emailNotifications = on; }
 }

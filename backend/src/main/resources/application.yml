@@ -34,7 +34,7 @@ spring:
   task:
     scheduling:
       pool:
-        size: 4             # outbox relay, matching worker, lease manager, deadline sweeper
+        size: 6             # outbox relay, matching worker, lease manager, deadline sweeper, notifier, dispatcher
 
 ridepool:
   auth:
@@ -47,6 +47,15 @@ ridepool:
     admin-token: ${ADMIN_TOKEN:}        # empty disables the admin tenant API
   websocket:
     allowed-origins: ${WS_ALLOWED_ORIGINS:http://localhost:3000}
+  notifications:                        # match / confirm / fare emails (docs/DESIGN.md section 10.2)
+    enabled: ${NOTIFICATIONS_ENABLED:true}
+    sender: smtp                        # same SMTP server and MAIL_FROM as sign-in codes
+    app-url: ${APP_URL:http://localhost:3000}   # links in emails
+    zone: Asia/Kolkata                  # times in emails
+    max-age: 6h                         # drop events/emails older than this (e.g. after an outage)
+    max-attempts: 5
+    consumer-poll-interval-ms: 500
+    dispatch-interval-ms: 1000
   outbox:
     relay-enabled: true
     poll-interval-ms: 500

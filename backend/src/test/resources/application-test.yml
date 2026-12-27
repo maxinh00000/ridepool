@@ -9,6 +9,8 @@ ridepool:
     admin-token: test-admin-token
   websocket:
     allowed-origins: "*"
+  notifications:
+    sender: capture         # TestInfra's CapturingEmailGateway
   matching:
     enabled: false          # milestone-1 tests group trips by hand; MatchingIntegrationTest turns it on
 

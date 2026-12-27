@@ -38,6 +38,7 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       REDIS_HOST: redis
       WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-https://${DOMAIN}}   # browsers may open the chat socket only from here
+      APP_URL: ${APP_URL:-https://${DOMAIN}}                         # links in notification emails
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }

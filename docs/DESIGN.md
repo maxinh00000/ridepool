@@ -95,7 +95,8 @@ Target design point for load tests: **50 tenants, 10k requests in 10 minutes, p9
 | `group` | Ride groups, membership, lifecycle state machine |
 | `matching` | Candidate search, scoring, group formation, workers |
 | `chat` | Messages, WebSocket topics |
-| `outbox` | Transactional outbox + relay to notifications |
+| `outbox` | Transactional outbox + relay to Redis Streams |
+| `notify` | Email notifications: event consumer, planner, dispatcher |
 | `common` | Tenant context, errors, idempotency, rate limiting |
 
 ## 7. Data model
@@ -216,11 +217,41 @@ Every authenticated `POST` under `/api/v1` accepts an `Idempotency-Key` header (
 
 ## 10. Reliable notifications: transactional outbox
 
+### 10.1 Outbox and relay
+
 Every state change writes an `outbox_events` row **in the same transaction** as the change. A relay (`OutboxRelay`) locks the oldest unpublished rows with `FOR UPDATE SKIP LOCKED` (so several nodes can relay at once), XADDs them to Redis Streams and marks them published in the same transaction. Trip events (`trip.created`, `trip.released`) carry a `partition_key` column and go to their matching partition; every event also goes to the capped stream `rp:events` for notification consumers (email / web push / WhatsApp later).
 
 - Crash before commit → neither change nor event exists.
 - Crash after commit, before send → relay resends on restart.
 - Duplicate sends are prevented by consumers deduplicating on `event id`.
+
+### 10.2 Email notifications
+
+Without them a student only learns they were matched if the app happens to be open, and a group whose members never look again just expires. The notifier turns events into emails in two decoupled stages:
+
+```
+rp:events ──XREADGROUP "notifier"──▶ NotificationPlanner ──INSERT … ON CONFLICT DO NOTHING──▶ notifications
+                                                                                                 │
+                                    SMTP ◀── NotificationDispatcher (claim with a lease, send, record) ◀┘
+```
+
+1. **Consumer** (`NotificationConsumer`): every node joins the consumer group `notifier` on `rp:events`, so each event goes to one node. It is acknowledged only after the planner's transaction committed; entries a dead node left pending are claimed after 30 s; an event that fails 5 times goes to `rp:notify:dlq`.
+2. **Planner** (`NotificationPlanner`): decides who hears about what, from the **current** state rather than the event alone, because events are handled late and at least once. A "you're matched" for a group that has since locked is skipped (the "confirmed" email covers it), a member who has left gets nothing, a released trip that was matched again gets only the new match. It writes one row per recipient with the email already rendered, keyed `UNIQUE(event_id, user_id)`: a redelivered event inserts nothing.
+3. **Dispatcher** (`NotificationDispatcher`): SMTP takes seconds, so it never runs inside a transaction. A short transaction claims due rows (`FOR UPDATE SKIP LOCKED`, then pushes `next_attempt_at` forward by a 2-minute lease), the emails go out with no connection held, and a second short transaction records the result. Failures retry at 30 s, 2 min, 10 min and 30 min, up to 5 attempts; a malformed address fails at once. If a node dies mid-send the lease runs out and another node retries, so delivery is at least once (an email can rarely arrive twice, never zero times).
+
+| Event | Who gets an email |
+|---|---|
+| `group.created` (matcher formed a group) | every member: matched, riders, confirm-by deadline |
+| `group.member_joined` | the joiner if the matcher placed them; the others: who joined |
+| `group.member_left` | the remaining members |
+| `group.locked` | everyone: confirmed, phones shared, book the cab |
+| `group.booked` / `fare.corrected` | every rider but the payer: their share |
+| `fare.paid` (by the rider) / `fare.unpaid` | the payer / the rider |
+| `trip.expired` (did not confirm) / `trip.released` (group failed, back in the pool) | that trip's owner |
+
+**Guards.** Events and unsent emails older than 6 hours are dropped: after an outage nobody wants "you're matched" for a ride that has left. Users can turn notifications off in their profile (sign-in codes are always sent). Names and place labels are user input, so they are HTML-escaped and stripped of line breaks before they reach a subject header. Addresses in logs are masked. At Brevo's free 300 emails/day this covers roughly 50 rides a day; past that, a paid tier or batching becomes necessary.
+
+**Later:** a reminder an hour before the confirmation deadline, web push for instant delivery, and a daily digest instead of per-event emails for busy users.
 
 ## 11. Real-time
 
@@ -294,7 +325,7 @@ The response carries a `settled` flag when everyone has paid. The group itself s
 |---|---|
 | 1–2 | ✅ OTP sign-in + JWT, tenants, post/cancel trips, manual browse & join, chat (single node) |
 | 3–4 | ✅ Matching workers on Redis Streams (leases, XCLAIM, DLQ), PostGIS search, confirmations + deadlines, outbox relay, idempotency keys, chaos test |
-| 5 | ✅ Fare split + UPI links, ✅ CI/CD (multi-arch images, SSH deploy, Caddy HTTPS). Still to do: deep links to Uber/Ola, safety features |
+| 5 | ✅ Fare split + UPI links, ✅ CI/CD (multi-arch images, SSH deploy, Caddy HTTPS), ✅ email notifications. Still to do: deep links to Uber/Ola, safety features |
 | 6 | **Pilot at IIIT-B before the next long weekend / semester break** |
 | 7 | Second tenant, **Postgres RLS** (needs a bypass path for the cross-tenant workers), rate limits, k6 load tests, Grafana dashboards |
 | 8 | Write-up: design doc final, case study with real numbers, demo video |
