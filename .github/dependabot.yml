@@ -33,3 +33,6 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # Tags like 3.9-eclipse-temurin-21 already float to the newest patch. Dependabot reads only the
+      # leading version, so it would offer "3.10.2-eclipse-temurin-27", which is really a JDK major jump.
+      - dependency-name: "maven"
