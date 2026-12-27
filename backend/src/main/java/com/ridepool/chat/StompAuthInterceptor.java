@@ -2,6 +2,7 @@ package com.ridepool.chat;
 
 import com.ridepool.auth.TokenService;
 import com.ridepool.group.GroupService;
+import com.ridepool.safety.SuspensionMarker;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -33,10 +34,12 @@ public class StompAuthInterceptor implements ChannelInterceptor {
 
     private final JwtDecoder jwtDecoder;
     private final GroupService groups;
+    private final SuspensionMarker suspended;
 
-    public StompAuthInterceptor(JwtDecoder jwtDecoder, @Lazy GroupService groups) {
+    public StompAuthInterceptor(JwtDecoder jwtDecoder, @Lazy GroupService groups, SuspensionMarker suspended) {
         this.jwtDecoder = jwtDecoder;
         this.groups = groups;
+        this.suspended = suspended;
     }
 
     @Override
@@ -59,8 +62,10 @@ public class StompAuthInterceptor implements ChannelInterceptor {
         }
         try {
             Jwt jwt = jwtDecoder.decode(header.substring(7));
-            return new StompPrincipal(UUID.fromString(jwt.getClaimAsString(TokenService.CLAIM_TENANT)),
+            StompPrincipal p = new StompPrincipal(UUID.fromString(jwt.getClaimAsString(TokenService.CLAIM_TENANT)),
                     UUID.fromString(jwt.getSubject()));
+            if (suspended.isSuspended(p.userId())) throw new MessageDeliveryException("Account suspended");
+            return p;
         } catch (JwtException | IllegalArgumentException e) {
             throw new MessageDeliveryException("Invalid token");
         }

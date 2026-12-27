@@ -65,4 +65,23 @@ class GreedyGrouperTest {
             assertThat(g.stream().mapToInt(TripCandidate::bags).sum()).isLessThanOrEqualTo(4);
         });
     }
+
+    @Test
+    void tripsThatMustStayApartNeverShareAGroup() {
+        TripCandidate asha = toAirport("asha", 11, 13);
+        TripCandidate ravi = toAirport("ravi", 11, 13);
+        TripCandidate kiran = toAirport("kiran", 11, 13);
+        TripCandidate meera = toAirport("meera", 11, 13);
+        // asha and ravi blocked each other; everyone else is compatible with everyone.
+        Set<Set<UUID>> apart = Set.of(Set.of(asha.id(), ravi.id()));
+
+        GreedyGrouper.Result result = grouper.group(List.of(asha, ravi, kiran, meera),
+                (a, b) -> apart.contains(Set.of(a.id(), b.id())));
+
+        result.groups().forEach(g -> assertThat(g.containsAll(List.of(asha, ravi))).as("a group with both").isFalse());
+        // The cab fills with the others; one of the pair waits for the next compatible trip.
+        assertThat(result.groups()).hasSize(1);
+        assertThat(result.groups().get(0)).hasSize(3).contains(kiran, meera);
+        assertThat(result.unmatched()).hasSize(1).containsAnyOf(asha, ravi);
+    }
 }

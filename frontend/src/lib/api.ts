@@ -104,6 +104,11 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
     } catch {
       // not JSON
     }
+    // Suspended after signing in: the session is over, show the sign-in page (which explains why).
+    if (res.status === 403 && auth && message.startsWith("Your account is suspended")) {
+      session.clear();
+      window.dispatchEvent(new Event("rp:signed-out"));
+    }
     throw new ApiError(res.status, message);
   }
   if (res.status === 204 || res.status === 202) return undefined as T;

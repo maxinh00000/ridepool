@@ -28,7 +28,8 @@ public interface TripRequestRepository extends JpaRepository<TripRequest, UUID> 
     /**
      * Candidate partners for a trip (docs/DESIGN.md section 8.1): same tenant, still PENDING,
      * pickup and drop within the radii (PostGIS ST_DWithin on GiST indexes), overlapping departure
-     * window (tstzrange && on a GiST index), same women-only setting.
+     * window (tstzrange && on a GiST index), same women-only setting, rider not suspended (their
+     * trips are cancelled on suspension; this covers a trip created in the same instant).
      *
      * <p>FOR UPDATE SKIP LOCKED: rows another transaction is busy with are skipped instead of
      * waited on, so the worker never blocks behind a user's join and never double-assigns a trip.
@@ -42,6 +43,7 @@ public interface TripRequestRepository extends JpaRepository<TripRequest, UUID> 
               AND ST_DWithin(c.dest_geo,   ST_SetSRID(ST_MakePoint(:destLng, :destLat), 4326)::geography, :destRadiusM)
               AND ST_DWithin(c.origin_geo, ST_SetSRID(ST_MakePoint(:originLng, :originLat), 4326)::geography, :originRadiusM)
               AND c.depart_window && tstzrange(CAST(:earliest AS timestamptz), CAST(:latest AS timestamptz), '[]')
+              AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.user_id AND u.suspended_at IS NOT NULL)
             ORDER BY c.depart_earliest, c.id
             LIMIT 50
             FOR UPDATE SKIP LOCKED
@@ -54,4 +56,6 @@ public interface TripRequestRepository extends JpaRepository<TripRequest, UUID> 
     List<TripRequest> findByGroupIdIn(Collection<UUID> groupIds);
 
     List<TripRequest> findByGroupId(UUID groupId);
+
+    List<TripRequest> findByUserIdAndStatus(UUID userId, TripStatus status);
 }

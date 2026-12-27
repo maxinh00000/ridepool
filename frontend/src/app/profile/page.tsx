@@ -1,15 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ErrorNote, Shell } from "@/components/Shell";
 import { api, errorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import type { User } from "@/lib/types";
+import type { BlockedUser, User } from "@/lib/types";
 
 export default function ProfilePage() {
   return (
     <Shell title="Profile">
       <ProfileFormFor />
+      <BlockedPeople />
     </Shell>
   );
 }
@@ -121,5 +122,44 @@ function ProfileForm({ onSaving, onSaved }: { onSaving: () => void; onSaved: () 
         {busy ? "Saving…" : "Save"}
       </button>
     </form>
+  );
+}
+
+/** People I blocked. Only I see this list; they are never told. */
+function BlockedPeople() {
+  const [list, setList] = useState<BlockedUser[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api<BlockedUser[]>("/blocks").then(setList, (e) => setError(errorMessage(e)));
+  }, []);
+
+  async function unblock(b: BlockedUser) {
+    setError(null);
+    try {
+      await api(`/blocks/${b.userId}`, { method: "DELETE" });
+      setList((prev) => prev?.filter((x) => x.userId !== b.userId) ?? null);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  if (!error && (list === null || list.length === 0)) return null;
+  return (
+    <section className="card flex flex-col gap-2">
+      <h2 className="font-semibold">Blocked people</h2>
+      <p className="text-xs text-slate-500">You&apos;re never matched with them. They aren&apos;t told.</p>
+      <ErrorNote message={error} />
+      <ul className="divide-y divide-slate-100">
+        {list?.map((b) => (
+          <li key={b.userId} className="flex items-center justify-between gap-3 py-2">
+            <span className="font-medium">{b.displayName}</span>
+            <button className="btn-secondary" onClick={() => unblock(b)}>
+              Unblock
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

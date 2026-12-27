@@ -70,6 +70,12 @@ export type Member = {
 
 export type GroupDetail = { group: GroupSummary; members: Member[] };
 
+export type BlockedUser = { userId: string; displayName: string; blockedAt: string };
+
+export type ReportReason = "HARASSMENT" | "UNSAFE_BEHAVIOUR" | "NO_SHOW" | "DID_NOT_PAY" | "FAKE_PROFILE" | "SPAM" | "OTHER";
+
+export type ReportResult = { id: string | null; status: string; blocked: boolean; alreadyReported: boolean };
+
 export type ChatMessage = {
   id: number;
   groupId: string;

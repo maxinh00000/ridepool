@@ -6,11 +6,12 @@ import { ErrorNote, Shell, StatusBadge } from "@/components/Shell";
 import { api, errorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { formatUntil, formatWindow } from "@/lib/format";
-import type { GroupDetail } from "@/lib/types";
+import type { BlockedUser, GroupDetail } from "@/lib/types";
 import { usePolling } from "@/lib/usePolling";
 import { useRetryKey } from "@/lib/useRetryKey";
 import { Chat } from "./Chat";
 import { FarePanel } from "./FarePanel";
+import { SafetyActions } from "./SafetyActions";
 
 const ACTIVE = new Set(["OPEN", "FORMING"]);
 
@@ -27,6 +28,22 @@ export function GroupView() {
   const [actionError, setActionError] = useState<string | null>(null);
   const confirmKey = useRetryKey();
   const now = useNow(30_000);
+  const [blocked, setBlocked] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    api<BlockedUser[]>("/blocks")
+      .then((list) => setBlocked(new Set(list.map((b) => b.userId))))
+      .catch(() => {}); // the Block links still work; they just start as "Block"
+  }, []);
+
+  function setBlockedFor(userId: string, on: boolean) {
+    setBlocked((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(userId);
+      else next.delete(userId);
+      return next;
+    });
+  }
 
   const me = data?.members.find((m) => m.userId === user?.id);
   const g = data?.group;
@@ -118,7 +135,7 @@ export function GroupView() {
             <h2 className="font-semibold">Riders</h2>
             <ul className="divide-y divide-slate-100">
               {data.members.map((m) => (
-                <li key={m.userId} className="flex items-center justify-between gap-3 py-2">
+                <li key={m.userId} className="flex items-start justify-between gap-3 py-2">
                   <div>
                     <p className="font-medium">
                       {m.displayName}
@@ -127,6 +144,15 @@ export function GroupView() {
                     <p className="text-sm text-slate-500">
                       {m.seats} seat{m.seats > 1 ? "s" : ""} · {m.bags} bag{m.bags === 1 ? "" : "s"}
                     </p>
+                    {m.userId !== user?.id && (
+                      <SafetyActions
+                        groupId={id}
+                        userId={m.userId}
+                        name={m.displayName}
+                        blocked={blocked.has(m.userId)}
+                        onBlockedChange={(on) => setBlockedFor(m.userId, on)}
+                      />
+                    )}
                   </div>
                   <div className="text-right text-sm">
                     {m.phone ? (

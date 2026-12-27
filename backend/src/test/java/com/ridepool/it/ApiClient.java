@@ -38,6 +38,10 @@ final class ApiClient {
         return call(HttpMethod.POST, path, null, body, adminToken);
     }
 
+    Resp getAdmin(String path, String adminToken) {
+        return call(HttpMethod.GET, path, null, null, adminToken);
+    }
+
     Resp put(String path, String token, Object body) {
         return call(HttpMethod.PUT, path, token, body, null);
     }

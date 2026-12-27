@@ -3,6 +3,7 @@ package com.ridepool.matching;
 import com.ridepool.group.GroupService;
 import com.ridepool.group.RideGroup;
 import com.ridepool.group.RideGroupRepository;
+import com.ridepool.safety.BlockRepository;
 import com.ridepool.trip.TripRequest;
 import com.ridepool.trip.TripRequestRepository;
 import com.ridepool.trip.TripStatus;
@@ -38,13 +39,15 @@ public class MatchingService {
     private final GroupService groupService;
     private final MatchScorer scorer;
     private final GreedyGrouper grouper;
+    private final BlockRepository blocks;
 
     public MatchingService(TripRequestRepository trips, RideGroupRepository groups, GroupService groupService,
-                           MatchScorer scorer) {
+                           MatchScorer scorer, BlockRepository blocks) {
         this.trips = trips;
         this.groups = groups;
         this.groupService = groupService;
         this.scorer = scorer;
+        this.blocks = blocks;
         this.grouper = new GreedyGrouper(scorer);
     }
 
@@ -98,7 +101,12 @@ public class MatchingService {
         Map<UUID, TripRequest> byId = nearby.stream().collect(Collectors.toMap(TripRequest::getId, Function.identity()));
         byId.put(trip.getId(), trip);
 
-        Optional<List<TripCandidate>> mine = grouper.group(pool).groups().stream()
+        // Riders who blocked each other never share a cab: one query for the whole candidate set.
+        Map<UUID, UUID> riderOf = byId.values().stream().collect(Collectors.toMap(TripRequest::getId, TripRequest::getUserId));
+        var blockedPairs = blocks.pairsAmong(riderOf.values().stream().distinct().toList());
+        Optional<List<TripCandidate>> mine = grouper.group(pool, (a, b) ->
+                        !blockedPairs.isEmpty() && blockedPairs.contains(BlockRepository.pair(riderOf.get(a.id()), riderOf.get(b.id()))))
+                .groups().stream()
                 .filter(g -> g.stream().anyMatch(c -> c.id().equals(tripId)))
                 .findFirst();
         if (mine.isEmpty()) return Outcome.NO_MATCH;

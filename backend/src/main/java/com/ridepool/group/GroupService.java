@@ -10,6 +10,7 @@ import com.ridepool.matching.TimeWindow;
 import com.ridepool.matching.TripCandidate;
 import com.ridepool.outbox.OutboxEvent;
 import com.ridepool.outbox.OutboxRepository;
+import com.ridepool.safety.BlockRepository;
 import com.ridepool.trip.TripEvents;
 import com.ridepool.trip.TripRequest;
 import com.ridepool.trip.TripRequestRepository;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalDouble;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -54,11 +56,13 @@ public class GroupService {
     private final OutboxRepository outbox;
     private final MatchScorer scorer;
     private final GroupProperties props;
+    private final BlockRepository blocks;
     private final Clock clock;
 
     public GroupService(RideGroupRepository groups, GroupMemberRepository members, TripRequestRepository trips,
                         UserRepository users, OutboxRepository outbox, MatchScorer scorer, GroupProperties props,
-                        Clock clock) {
+                        BlockRepository blocks, Clock clock) {
+        this.blocks = blocks;
         this.groups = groups;
         this.members = members;
         this.trips = trips;
@@ -191,15 +195,17 @@ public class GroupService {
         if (nearby.isEmpty()) return Map.of();
 
         // One query for all members' trips of all candidate groups (no N+1).
-        Map<UUID, List<TripCandidate>> membersByGroup = trips.findByGroupIdIn(nearby.stream().map(RideGroup::getId).toList())
-                .stream().collect(Collectors.groupingBy(TripRequest::getGroupId,
-                        Collectors.mapping(TripRequest::toCandidate, Collectors.toList())));
+        Map<UUID, List<TripRequest>> membersByGroup = trips.findByGroupIdIn(nearby.stream().map(RideGroup::getId).toList())
+                .stream().collect(Collectors.groupingBy(TripRequest::getGroupId));
+        // Groups with someone this rider blocked, or who blocked them, are not offered at all.
+        Set<UUID> apart = blocks.keepApartFrom(trip.getUserId());
 
         TripCandidate me = trip.toCandidate();
         Map<RideGroup, Double> scored = new java.util.LinkedHashMap<>();
         for (RideGroup g : nearby) {
-            List<TripCandidate> current = membersByGroup.getOrDefault(g.getId(), List.of());
-            if (current.stream().anyMatch(c -> c.id().equals(me.id()))) continue;
+            List<TripRequest> memberTrips = membersByGroup.getOrDefault(g.getId(), List.of());
+            if (memberTrips.stream().anyMatch(t -> t.getId().equals(me.id()) || apart.contains(t.getUserId()))) continue;
+            List<TripCandidate> current = memberTrips.stream().map(TripRequest::toCandidate).toList();
             OptionalDouble s = scorer.scoreJoin(current, me);
             if (s.isPresent()) scored.put(g, s.getAsDouble());
         }
@@ -239,7 +245,13 @@ public class GroupService {
         if (members.isMember(group.getId(), trip.getUserId())) throw new IllegalStateException("You are already in this group");
         if (trip.getStatus() != TripStatus.PENDING) throw new IllegalStateException("Trip is already " + trip.getStatus());
 
-        List<TripCandidate> current = trips.findByGroupId(group.getId()).stream().map(TripRequest::toCandidate).toList();
+        List<TripRequest> memberTrips = trips.findByGroupId(group.getId());
+        Set<UUID> apart = blocks.keepApartFrom(trip.getUserId());
+        if (memberTrips.stream().anyMatch(t -> apart.contains(t.getUserId()))) {
+            // Deliberately vague: a blocked person must not learn who blocked them.
+            throw new IllegalStateException("You can't join this group");
+        }
+        List<TripCandidate> current = memberTrips.stream().map(TripRequest::toCandidate).toList();
         if (scorer.scoreJoin(current, trip.toCandidate()).isEmpty()) {
             throw new IllegalStateException("Your trip does not fit this group (time, route, seats or bags)");
         }
@@ -294,6 +306,29 @@ public class GroupService {
             group.transitionTo(GroupStatus.EXPIRED);
             event(group, "group.expired", SYSTEM);
         }
+    }
+
+    /**
+     * Takes a suspended user out of a group that is still forming (docs/DESIGN.md section 13.2).
+     * The group is locked first, then the trip, as everywhere else. Their trip is cancelled, not
+     * released: it must not go back to matching. LOCKED and BOOKED groups are left alone, since the
+     * ride is already arranged; the admin contacts those riders.
+     *
+     * @return true if the user was removed
+     */
+    public boolean removeSuspended(UUID groupId, UUID tenantId, UUID userId) {
+        RideGroup group = groups.findForUpdate(groupId, tenantId).orElse(null);
+        if (group == null || !group.getStatus().acceptsMembers()) return false;
+        GroupMember m = members.findByGroupAndUser(groupId, userId).orElse(null);
+        if (m == null) return false;
+        TripRequest trip = trips.findByIdForUpdate(m.getTripRequestId()).orElseThrow();
+        removeMember(group, m, trip);
+        trip.release();
+        trip.cancel();
+        outbox.save(TripEvents.cancelled(trip));
+        afterMembershipShrank(group);
+        event(group, "group.member_left", SYSTEM, userId);
+        return true;
     }
 
     // ================================================================== helpers

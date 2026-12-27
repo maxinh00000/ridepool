@@ -66,6 +66,9 @@ ridepool:
       trip-create: { capacity: 10,   refill-every: 3m }     # new trips per user: 20/h
       chat-user:   { capacity: 20,   refill-every: 1s }     # chat messages per user, REST and WebSocket: 1/s
       tenant:      { capacity: 2000, refill-every: 10ms }   # whole organization: 100/s
+  safety:                               # blocking, reports, suspension (docs/DESIGN.md section 13.2)
+    auto-suspend-reporters: 3           # suspend once this many different people report someone; 0 = never
+    report-window: 30d                  # reports older than this do not count towards it
   outbox:
     relay-enabled: true
     poll-interval-ms: 500

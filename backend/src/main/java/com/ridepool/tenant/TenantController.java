@@ -1,11 +1,9 @@
 package com.ridepool.tenant;
 
+import com.ridepool.common.AdminToken;
 import com.ridepool.common.TenantContext;
 import com.ridepool.tenant.TenantService.TenantView;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.List;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -13,7 +11,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 public class TenantController {
@@ -21,9 +18,9 @@ public class TenantController {
     public record CreateTenantRequest(String slug, String name, List<String> domains) {}
 
     private final TenantService service;
-    private final String adminToken;
+    private final AdminToken adminToken;
 
-    public TenantController(TenantService service, @Value("${ridepool.platform.admin-token:}") String adminToken) {
+    public TenantController(TenantService service, AdminToken adminToken) {
         this.service = service;
         this.adminToken = adminToken;
     }
@@ -41,10 +38,7 @@ public class TenantController {
     @ResponseStatus(HttpStatus.CREATED)
     public TenantView create(@RequestHeader(value = "X-Admin-Token", required = false) String token,
                              @RequestBody CreateTenantRequest request) {
-        if (adminToken.isBlank() || token == null
-                || !MessageDigest.isEqual(adminToken.getBytes(StandardCharsets.UTF_8), token.getBytes(StandardCharsets.UTF_8))) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Admin token required");
-        }
+        adminToken.require(token);
         return service.create(request.slug(), request.name(), request.domains());
     }
 }

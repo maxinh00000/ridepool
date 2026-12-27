@@ -107,6 +107,8 @@ All commands from `/opt/ridepool`. `dc` below means `docker compose -f docker-co
 | Backups | `crontab -e` → `30 3 * * * /opt/ridepool/backup.sh >> /opt/ridepool/backups/backup.log 2>&1`. Keeps the last 14 dumps in `backups/`; copy them off the server now and then. |
 | Restore | `dc exec -T postgres pg_restore -U ridepool -d ridepool --clean --if-exists /backups/<file>.dump` |
 | Database shell | `dc exec postgres psql -U ridepool` |
+| Review reports | `dc exec backend sh -c 'curl -s -H "X-Admin-Token: $ADMIN_TOKEN" localhost:8080/api/v1/admin/reports'` (open reports, oldest first; add `?tenant=<slug>`) |
+| Dismiss / suspend / lift | `POST` to `/api/v1/admin/reports/<id>/dismiss`, `/api/v1/admin/users/<id>/suspend` (body `{"reason":"..."}`) or `/api/v1/admin/users/<id>/unsuspend`, same header. Someone reported by 3 different people within 30 days is suspended automatically and waits in this queue for review. |
 
 Schema changes are Flyway migrations applied by the backend at startup; a failed migration stops the new backend from becoming healthy, so `up --wait` fails, the deploy job turns red, and you roll back the tag.
 

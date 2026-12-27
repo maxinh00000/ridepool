@@ -1,5 +1,6 @@
 package com.ridepool.auth;
 
+import com.ridepool.common.ForbiddenException;
 import com.ridepool.auth.TokenService.Tokens;
 import com.ridepool.common.TenantContext;
 import com.ridepool.user.AppUser;
@@ -57,6 +58,9 @@ public class AuthController {
         OtpService.Verified v = otp.verify(req.email(), req.code());
         AppUser user = users.findByTenantIdAndEmail(v.tenantId(), v.email())
                 .orElseGet(() -> users.save(new AppUser(v.tenantId(), v.email(), displayName(req.displayName(), v.email()))));
+        if (user.isSuspended()) {
+            throw new ForbiddenException("Your account is suspended. Contact your organization's RidePool admin.");
+        }
         Tokens t = tokens.issue(user);
         return new SignInResponse(t.accessToken(), t.expiresInSeconds(), t.refreshToken(), UserView.of(user));
     }

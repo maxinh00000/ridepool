@@ -98,6 +98,7 @@ Target design point for load tests: **50 tenants, 10k requests in 10 minutes, p9
 | `outbox` | Transactional outbox + relay to Redis Streams |
 | `notify` | Email notifications: event consumer, planner, dispatcher |
 | `ratelimit` | Token-bucket rate limits in Redis: per address, user, endpoint and tenant |
+| `safety` | Blocking, reports, suspension and the admin review queue |
 | `common` | Tenant context, errors, idempotency |
 
 ## 7. Data model
@@ -275,7 +276,7 @@ rp:events ──XREADGROUP "notifier"──▶ NotificationPlanner ──INSERT 
 - OTP delivery (`SmtpOtpSender`): sent only after the code's transaction commits, on a bounded background pool with retry and backoff for transient SMTP errors (bad credentials fail fast). Codes never reach production logs, and startup refuses the dev-only log sender elsewhere. Recipients are masked in logs. The code is deliberately *not* put in the outbox: that table is durable and replicated, and a plaintext code there would outlive its 10-minute life. A lost email costs a resend after the 60 s cooldown.
 - JWT access tokens (15 min) + refresh tokens (rotating, stored hashed).
 - Phone numbers revealed only to members of a `LOCKED` group.
-- Women-only groups as a hard filter; report/block users; ratings.
+- Women-only groups as a hard filter; ✅ block and report users, suspension (section 13.2); ratings later.
 - OWASP basics: validation on all inputs, no secrets in code, parameterized queries, CORS restricted.
 
 ### 13.1 Rate limiting
@@ -299,6 +300,29 @@ Token buckets in Redis. A bucket holds up to *capacity* tokens (the burst), each
 - **Campus NAT.** A whole hostel can reach us from one address, so the per-address limits are loose: they stop a script spraying codes across many emails, not a busy campus. The strict limits are per email in Postgres (one code per 60 s, a few per hour, 5 wrong guesses per code), and they do not depend on Redis.
 - **Fails open.** If Redis is down, requests are allowed, a warning is logged (at most once a minute) and the metric `ridepool.ratelimit.errors` counts them. Losing the limiter for a while is better than losing the API; the safety-critical limits above remain in force. Refusals are counted per policy in `ridepool.ratelimit.refused`.
 - **Later:** per-plan limits (a paid tenant gets a bigger `tenant` bucket), an allowlist for a campus's known NAT addresses, and hash-tagged keys if Redis becomes a cluster (one script may only touch keys in one slot).
+
+### 13.2 Blocking, reporting and suspension
+
+Members ride with people they may not know, so they need two tools: **block** ("never put me with this person again") and **report** ("someone should look at this").
+
+**Blocking** is private (the other person is never told) and is enforced where groups are made, not only in the UI:
+
+- **Automatic matching.** Before grouping a candidate set, one query fetches the blocked pairs among all its riders (`user_blocks` with both columns `IN (...)`). The greedy grouper takes a "must stay apart" predicate and skips a candidate who conflicts with anyone already in the forming group. A block holds in both directions: if A blocked B, B is also never matched into A's ride.
+- **Existing groups.** Joining an open group (by the worker or by hand) checks the joiner against everyone in it. Suggestions leave those groups out, and a direct join gets a deliberately vague 409 ("You can't join this group"), so the blocked person cannot work out who blocked them.
+- **Not retroactive.** A block does not change groups the two are already in. The UI says so: leave the group if you don't want to ride together. Pulling one person out silently would break a ride the others planned around.
+
+**Reporting** is tied to a shared ride: you can report someone only from a group you're in, and only if they are in it or wrote in its chat (they may have left). Nobody can file reports against arbitrary members of their organization. A report can also block in the same step. A second open report by the same person about the same person is not stored (a partial unique index backs this up), so repeating it does not count twice.
+
+**Suspension** happens when an admin decides, or automatically once **3 different people** have open reports about someone within 30 days (configurable; 0 turns it off). Every reporter is a verified member of the same organization who shared a ride with that person, which makes three independent reports a strong signal. It still goes to a person for review: automatic suspensions keep their reports open in the admin queue, and lifting a suspension dismisses them (otherwise the next report would find them open and suspend again). In one transaction, suspending:
+
+1. marks the user suspended: signing in is refused from then on;
+2. revokes every refresh token;
+3. cancels their pending trips (so matching never offers them), then takes them out of groups still forming; the others get the usual "someone left" email. Pending trips go first: if the worker is grouping one of them at that moment, the row lock makes us wait, and the group it ended up in is then visible to the next step. LOCKED and BOOKED groups are left alone, since that ride is arranged; the admin contacts those riders;
+4. after commit, writes `rp:suspended:<user>` to Redis with a TTL of the access-token lifetime plus a minute.
+
+That last step is how a stateless JWT is revoked. A filter (and the WebSocket CONNECT check) refuses any user with the key, so a suspension takes effect on the next request, not up to 15 minutes later. The key only needs to outlive the longest access token still in use: after that the token has expired and cannot be refreshed. So the deny list stays as small as the number of recent suspensions and cleans itself up. If Redis is down, the gap is back to at most 15 minutes, while sign-in and refresh are still refused by Postgres.
+
+**Review** is the platform admin API for now (`/api/v1/admin/reports`, dismiss, suspend, unsuspend; reachable only from the server, see DEPLOY.md). Moderators per tenant, with their own sign-in, come with tenant admin roles. Also later: emailing the suspended user, an appeal flow, and ratings after each ride.
 
 ## 14. Fare split
 
@@ -348,7 +372,7 @@ The response carries a `settled` flag when everyone has paid. The group itself s
 |---|---|
 | 1–2 | ✅ OTP sign-in + JWT, tenants, post/cancel trips, manual browse & join, chat (single node) |
 | 3–4 | ✅ Matching workers on Redis Streams (leases, XCLAIM, DLQ), PostGIS search, confirmations + deadlines, outbox relay, idempotency keys, chaos test |
-| 5 | ✅ Fare split + UPI links, ✅ CI/CD (multi-arch images, SSH deploy, Caddy HTTPS), ✅ email notifications. Still to do: deep links to Uber/Ola, safety features |
+| 5 | ✅ Fare split + UPI links, ✅ CI/CD (multi-arch images, SSH deploy, Caddy HTTPS), ✅ email notifications. ✅ block/report/suspend. Still to do: deep links to Uber/Ola, ratings |
 | 6 | **Pilot at IIIT-B before the next long weekend / semester break** |
 | 7 | Second tenant, **Postgres RLS** (needs a bypass path for the cross-tenant workers), ✅ rate limits, k6 load tests, Grafana dashboards |
 | 8 | Write-up: design doc final, case study with real numbers, demo video |

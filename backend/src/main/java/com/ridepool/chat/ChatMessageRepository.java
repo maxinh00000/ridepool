@@ -15,4 +15,6 @@ public interface ChatMessageRepository extends JpaRepository<ChatMessage, Long> 
     /** Latest page, newest first (the caller reverses it). */
     @Query("select m from ChatMessage m where m.groupId = :groupId order by m.id desc")
     List<ChatMessage> findLatest(UUID groupId, Pageable page);
+
+    boolean existsByGroupIdAndUserId(UUID groupId, UUID userId);
 }

@@ -39,6 +39,12 @@ public class AppUser {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Column(name = "suspended_at")
+    private Instant suspendedAt;
+
+    @Column(name = "suspended_reason")
+    private String suspendedReason;
+
     protected AppUser() {}
 
     public AppUser(UUID tenantId, String email, String displayName) {
@@ -58,9 +64,23 @@ public class AppUser {
     public String getUpiId() { return upiId; }
     public Instant getCreatedAt() { return createdAt; }
     public boolean isEmailNotifications() { return emailNotifications; }
+    public Instant getSuspendedAt() { return suspendedAt; }
+    public String getSuspendedReason() { return suspendedReason; }
+    public boolean isSuspended() { return suspendedAt != null; }
 
     public void setDisplayName(String displayName) { this.displayName = displayName; }
     public void setPhone(String phone) { this.phone = phone; }
     public void setUpiId(String upiId) { this.upiId = upiId; }
     public void setEmailNotifications(boolean on) { this.emailNotifications = on; }
+
+    /** Only through safety.SuspensionService, which also revokes sessions and takes the user out of groups. */
+    public void suspend(Instant at, String reason) {
+        this.suspendedAt = at;
+        this.suspendedReason = reason;
+    }
+
+    public void unsuspend() {
+        this.suspendedAt = null;
+        this.suspendedReason = null;
+    }
 }
