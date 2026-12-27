@@ -97,7 +97,8 @@ Target design point for load tests: **50 tenants, 10k requests in 10 minutes, p9
 | `chat` | Messages, WebSocket topics |
 | `outbox` | Transactional outbox + relay to Redis Streams |
 | `notify` | Email notifications: event consumer, planner, dispatcher |
-| `common` | Tenant context, errors, idempotency, rate limiting |
+| `ratelimit` | Token-bucket rate limits in Redis: per address, user, endpoint and tenant |
+| `common` | Tenant context, errors, idempotency |
 
 ## 7. Data model
 
@@ -264,7 +265,7 @@ rp:events ──XREADGROUP "notifier"──▶ NotificationPlanner ──INSERT 
 
 - **Isolation:** every query filters by `tenant_id` from the authenticated JWT (never from the request body). Milestone 2 adds Postgres **row-level security** (`SET app.tenant_id` per transaction + `FORCE ROW LEVEL SECURITY`) as a second line of defence.
 - **Onboarding:** a tenant admin signs up, verifies a domain (DNS TXT or admin email), adds preset places, sets rules.
-- **Noisy neighbours:** per-tenant rate limits (token bucket in Redis) and per-tenant stream partitions so one big college's holiday spike cannot starve others.
+- **Noisy neighbours:** per-tenant rate limits (token bucket in Redis, section 13.1) and per-tenant stream partitions so one big college's holiday spike cannot starve others.
 - **Plans:** Free (colleges, up to N active users) and Paid (companies; per active user per month). Limits enforced in the service layer.
 - **Analytics per tenant:** trips, match rate, money saved, estimated CO₂ saved.
 
@@ -276,6 +277,28 @@ rp:events ──XREADGROUP "notifier"──▶ NotificationPlanner ──INSERT 
 - Phone numbers revealed only to members of a `LOCKED` group.
 - Women-only groups as a hard filter; report/block users; ratings.
 - OWASP basics: validation on all inputs, no secrets in code, parameterized queries, CORS restricted.
+
+### 13.1 Rate limiting
+
+Token buckets in Redis. A bucket holds up to *capacity* tokens (the burst), each request takes one, and one comes back every *refill interval*, so short bursts pass and only a sustained rate is refused. A fixed window ("100 per minute") would let a client send 200 requests within a second across the window boundary; a token bucket has no boundary.
+
+| Policy | Bucket per | Applies to | Default (burst, then sustained) |
+|---|---|---|---|
+| `otp-ip` | client address | `/auth/otp/request`, `/auth/otp/verify` | 60, then 360/h |
+| `auth-ip` | client address | every unauthenticated call (`/auth/**`, `/admin/**`) | 300, then 5/s |
+| `api-user` | user | every authenticated call | 120, then 2/s |
+| `write-user` | user | authenticated POST/PUT/PATCH/DELETE, except chat | 30, then 30/min |
+| `trip-create` | user | `POST /trips` (each trip costs matching work) | 10, then 20/h |
+| `chat-user` | user | chat messages over REST **and** WebSocket | 20, then 1/s |
+| `tenant` | organization | every authenticated call of one tenant together | 2000, then 100/s |
+
+- **All buckets of a request in one atomic step.** `POST /trips` draws on four buckets (user, writes, trips, tenant). One Lua script (`token_bucket.lua`) checks them all and charges either all of them or none, in one round trip. Atomic, so two app nodes serving the same user at the same moment cannot both spend the last token; all-or-nothing, so a request refused by the tenant bucket does not also use up the user's own budget. The script reads the clock with Redis `TIME`, so app nodes with drifting clocks still agree. Keys expire once their bucket would be full again, so idle users take no memory.
+- **Where it runs.** A servlet filter after JWT verification (the user and tenant are known) and **before** the idempotency filter, so a refused request never claims an `Idempotency-Key`, and the client can retry later with the same key. Chat is limited inside `ChatService` instead, because WebSocket SEND frames never pass through HTTP filters.
+- **Responses.** 429 as a problem document with `Retry-After` (when the emptiest bucket has a token again) and a message a person can read ("please try again in 40 seconds"). Allowed responses carry `RateLimit-Limit` / `RateLimit-Remaining` for the bucket closest to empty.
+- **Client address.** Tomcat takes it from Caddy's `X-Forwarded-For` and trusts that header only from private-network proxies, so a client cannot choose its own address. IPv6 is limited per /64, the block one customer usually gets, since anyone can rotate addresses inside it.
+- **Campus NAT.** A whole hostel can reach us from one address, so the per-address limits are loose: they stop a script spraying codes across many emails, not a busy campus. The strict limits are per email in Postgres (one code per 60 s, a few per hour, 5 wrong guesses per code), and they do not depend on Redis.
+- **Fails open.** If Redis is down, requests are allowed, a warning is logged (at most once a minute) and the metric `ridepool.ratelimit.errors` counts them. Losing the limiter for a while is better than losing the API; the safety-critical limits above remain in force. Refusals are counted per policy in `ridepool.ratelimit.refused`.
+- **Later:** per-plan limits (a paid tenant gets a bigger `tenant` bucket), an allowlist for a campus's known NAT addresses, and hash-tagged keys if Redis becomes a cluster (one script may only touch keys in one slot).
 
 ## 14. Fare split
 
@@ -327,7 +350,7 @@ The response carries a `settled` flag when everyone has paid. The group itself s
 | 3–4 | ✅ Matching workers on Redis Streams (leases, XCLAIM, DLQ), PostGIS search, confirmations + deadlines, outbox relay, idempotency keys, chaos test |
 | 5 | ✅ Fare split + UPI links, ✅ CI/CD (multi-arch images, SSH deploy, Caddy HTTPS), ✅ email notifications. Still to do: deep links to Uber/Ola, safety features |
 | 6 | **Pilot at IIIT-B before the next long weekend / semester break** |
-| 7 | Second tenant, **Postgres RLS** (needs a bypass path for the cross-tenant workers), rate limits, k6 load tests, Grafana dashboards |
+| 7 | Second tenant, **Postgres RLS** (needs a bypass path for the cross-tenant workers), ✅ rate limits, k6 load tests, Grafana dashboards |
 | 8 | Write-up: design doc final, case study with real numbers, demo video |
 
 ## 18. Open questions

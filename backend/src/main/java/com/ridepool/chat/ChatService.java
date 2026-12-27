@@ -1,6 +1,11 @@
 package com.ridepool.chat;
 
+import com.ridepool.common.RateLimitedException;
 import com.ridepool.group.GroupService;
+import com.ridepool.ratelimit.RateLimitProperties;
+import com.ridepool.ratelimit.RateLimiter;
+import com.ridepool.ratelimit.RateLimiter.Bucket;
+import com.ridepool.ratelimit.RateLimiter.Decision;
 import com.ridepool.user.AppUser;
 import com.ridepool.user.UserRepository;
 import java.time.Instant;
@@ -35,12 +40,15 @@ public class ChatService {
     private final GroupService groups;
     private final UserRepository users;
     private final SimpMessagingTemplate broker;
+    private final RateLimiter limiter;
 
-    public ChatService(ChatMessageRepository messages, GroupService groups, UserRepository users, SimpMessagingTemplate broker) {
+    public ChatService(ChatMessageRepository messages, GroupService groups, UserRepository users,
+                       SimpMessagingTemplate broker, RateLimiter limiter) {
         this.messages = messages;
         this.groups = groups;
         this.users = users;
         this.broker = broker;
+        this.limiter = limiter;
     }
 
     public static String topic(UUID groupId) {
@@ -52,6 +60,12 @@ public class ChatService {
         String body = rawBody == null ? "" : rawBody.strip();
         if (body.isEmpty()) throw new IllegalArgumentException("Message is empty");
         if (body.length() > MAX_BODY) throw new IllegalArgumentException("Message is longer than " + MAX_BODY + " characters");
+        // Here rather than in RateLimitFilter, so messages sent over the WebSocket count too.
+        Decision d = limiter.tryAcquire(new Bucket(RateLimitProperties.CHAT_USER, userId.toString()));
+        if (!d.allowed()) {
+            throw new RateLimitedException("You're sending messages too fast; try again " + RateLimitedException.in(d.retryAfter()) + ".",
+                    d.retryAfter());
+        }
         groups.requireMemberGroup(groupId, tenantId, userId);
 
         ChatMessage saved = messages.save(new ChatMessage(tenantId, groupId, userId, body));

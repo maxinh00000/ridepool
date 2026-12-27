@@ -56,6 +56,16 @@ ridepool:
     max-attempts: 5
     consumer-poll-interval-ms: 500
     dispatch-interval-ms: 1000
+  rate-limit:                           # token buckets in Redis (docs/DESIGN.md section 13.1); fails open
+    enabled: ${RATE_LIMIT_ENABLED:true}
+    policies:                           # capacity = burst, then one request back every refill-every
+      otp-ip:      { capacity: 60,   refill-every: 10s }    # sign-in codes per address: 360/h (a campus can share one NAT address)
+      auth-ip:     { capacity: 300,  refill-every: 200ms }  # /auth and /admin per address: 5/s (token refreshes of a whole campus)
+      api-user:    { capacity: 120,  refill-every: 500ms }  # every call per user: 2/s
+      write-user:  { capacity: 30,   refill-every: 2s }     # writes per user, chat excepted: 30/min
+      trip-create: { capacity: 10,   refill-every: 3m }     # new trips per user: 20/h
+      chat-user:   { capacity: 20,   refill-every: 1s }     # chat messages per user, REST and WebSocket: 1/s
+      tenant:      { capacity: 2000, refill-every: 10ms }   # whole organization: 100/s
   outbox:
     relay-enabled: true
     poll-interval-ms: 500

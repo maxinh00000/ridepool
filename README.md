@@ -92,7 +92,7 @@ curl.exe -X POST http://localhost:8080/api/v1/auth/otp/verify -H "Content-Type: 
 | GET/POST | `/api/v1/groups/{id}/messages` | Chat history (`?afterId=` for catch-up) / send |
 | WS | `/ws` | STOMP: CONNECT with `Authorization: Bearer`, SUBSCRIBE `/topic/groups/{id}`, SEND `/app/groups/{id}/messages` |
 
-Trips are also matched automatically: a new trip joins the best open group it fits, or forms a new group with nearby pending trips. Any authenticated `POST` accepts an `Idempotency-Key` header; a retry with the same key replays the first response.
+Trips are also matched automatically: a new trip joins the best open group it fits, or forms a new group with nearby pending trips. Any authenticated `POST` accepts an `Idempotency-Key` header; a retry with the same key replays the first response. Calls are rate-limited per address, user and organization ([DESIGN.md §13.1](docs/DESIGN.md#131-rate-limiting)); a refused call gets `429` with `Retry-After`, and every response carries `RateLimit-Limit` / `RateLimit-Remaining`.
 
 ### Configuration (non-dev)
 
@@ -109,6 +109,7 @@ Trips are also matched automatically: a new trip joins the best open group it fi
 | `MAIL_STARTTLS`, `MAIL_AUTH` | Default `true`; set `false` only for a local catcher like Mailpit |
 | `APP_URL` | Public web address used in email links (the prod compose file sets `https://$DOMAIN`) |
 | `NOTIFICATIONS_ENABLED` | Send match, confirmation and fare emails (default `true`) |
+| `RATE_LIMIT_ENABLED` | Token-bucket rate limits in Redis (default `true`; the numbers are in `application.yml` under `ridepool.rate-limit`) |
 
 ### Email
 
@@ -135,6 +136,7 @@ cd backend; mvn test
 - **Unit tests:** matching engine, group state machine, trip validation, fare split math (shares always add up to the total, over 2,000 random fares) and the UPI link builder (no database).
 - **`FareIntegrationTest`**: profile validation, recording the fare, the seat-weighted split, the exact `upi://pay` link, who may mark what (403), the fare frozen once someone has paid (409), undo, correction, settling, and outsiders getting 404.
 - **`NotificationIntegrationTest`** (PostGIS + Redis): a whole ride narrated by email exactly once per person (matched, confirmed, booked with the right share, paid), opting out, **a redelivered event sends nothing twice**, a flaky SMTP server (the send is retried after the backoff), the missed-deadline emails to both sides, and user-typed place names escaped in HTML. `NotificationTemplatesTest` covers time zones, rupee formatting and header-injection attempts.
+- **`RateLimitIntegrationTest`** (Redis): sign-in codes limited per address (no code sent once refused), one user's budget not touching another's, **a busy organization unable to starve another**, a refused trip not claiming its `Idempotency-Key`, and the chat limit refilling over time. `RateLimitUnitTest` covers IPv6 /64 grouping, config validation and **failing open when Redis is down**.
 - **`EmailOtpIntegrationTest`**: the app emails the code over SMTP to a Mailpit container; the test reads the email through Mailpit's API, signs in with the code, and checks the request did not wait for SMTP.
 - **Integration tests** (`MilestoneOneIntegrationTest`, needs Docker): start a real PostGIS container with Testcontainers and cover sign-in, OTP brute-force limits, refresh-token reuse detection, tenant isolation, group create/join/leave, **6 users racing for the last seat (exactly one wins)**, and chat over REST and WebSocket.
 - **`MatchingIntegrationTest`** (PostGIS + Redis containers): automatic grouping and joining, no grouping across destinations, confirm → lock → phones shared, deadline handling (drop the unconfirmed, lock or expire, rematch the confirmed), idempotent replay and 422 on a reused key, and a **chaos drill: a worker dies holding unacknowledged trip events; the survivor takes over and matches every trip exactly once**.
@@ -152,4 +154,4 @@ docker build -t ridepool-frontend frontend
 
 ## Roadmap
 
-See [docs/DESIGN.md §17](docs/DESIGN.md#17-milestones). Milestones 1 and 2, the web app, email sign-in, the fare split with UPI links, email notifications, CI and the deployment pipeline are done. Next: run it on a server and pilot it. Postgres row-level security is planned with the second tenant (week 7).
+See [docs/DESIGN.md §17](docs/DESIGN.md#17-milestones). Milestones 1 and 2, the web app, email sign-in, the fare split with UPI links, email notifications, rate limiting, CI and the deployment pipeline are done. Next: run it on a server and pilot it. Postgres row-level security is planned with the second tenant (week 7).

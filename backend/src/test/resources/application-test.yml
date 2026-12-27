@@ -11,6 +11,8 @@ ridepool:
     allowed-origins: "*"
   notifications:
     sender: capture         # TestInfra's CapturingEmailGateway
+  rate-limit:
+    enabled: false          # every test signs in from 127.0.0.1; RateLimitIntegrationTest turns it on
   matching:
     enabled: false          # milestone-1 tests group trips by hand; MatchingIntegrationTest turns it on
 
